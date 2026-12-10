@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -14,6 +15,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -28,6 +30,8 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -89,6 +93,9 @@ public class MainActivity extends Activity {
     private LinearLayout trashHint, keepHint, laterHint, backHint;
     private LinearLayout topBar;
     private FrameLayout flyLayer;
+    private SharedPreferences prefs;
+    private boolean dampMode = false;   // true=阻尼感  false=跟手轻快
+    private int sens = 60;              // 灵敏度 10~100，越大越省力
     private static final int D_LATER = 2;
     private static final int DIR_NONE = 0, DIR_RIGHT = 1, DIR_BOTTOM = 2, DIR_TOP = 3, DIR_LEFT = 4;
 
@@ -180,7 +187,12 @@ public class MainActivity extends Activity {
         filterTitle.setText("范围：全部图片");
         left.addView(filterTitle);
 
+        prefs = getSharedPreferences("swipeclean", MODE_PRIVATE);
+        dampMode = prefs.getBoolean("damp", false);
+        sens = prefs.getInt("sens", 60);
+
         top.addView(makeAction("筛选", "#FFD166", () -> openFilter()));
+        top.addView(makeAction("设置", "#C9B6FF", () -> openSettings()));
         top.addView(makeAction("撤销", "#7FD1FF", () -> undoLast()));
         top.addView(makeAction("清理", "#FF6B6B", () -> confirmDeleteAll()));
 
@@ -247,6 +259,133 @@ public class MainActivity extends Activity {
             return insets;
         });
         root.requestApplyInsets();
+    }
+
+
+    /** 设置页：手感模式 / 灵敏度 / 关于 */
+    private void openSettings() {
+        ScrollView sc = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(22));
+        bg.setColor(Color.parseColor("#F5292C38"));
+        bg.setStroke(dp(1), Color.parseColor("#3DFFFFFF"));
+        box.setBackground(bg);
+        sc.addView(box);
+
+        TextView title = new TextView(this);
+        title.setText("设置");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(19);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(title);
+
+        box.addView(settingLabel("手感模式"));
+        final TextView modeBtn = new TextView(this);
+        modeBtn.setTextSize(14);
+        modeBtn.setTextColor(Color.parseColor("#FFD166"));
+        modeBtn.setGravity(Gravity.CENTER);
+        modeBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
+        GradientDrawable mg = new GradientDrawable();
+        mg.setCornerRadius(dp(14));
+        mg.setColor(Color.parseColor("#33FFFFFF"));
+        mg.setStroke(dp(1), Color.parseColor("#45FFFFFF"));
+        modeBtn.setBackground(mg);
+        modeBtn.setText(dampMode ? "阻尼感 · 越拖越沉" : "跟手轻快 · 小位移就有反应");
+        modeBtn.setOnClickListener(v -> {
+            dampMode = !dampMode;
+            prefs.edit().putBoolean("damp", dampMode).apply();
+            modeBtn.setText(dampMode ? "阻尼感 · 越拖越沉" : "跟手轻快 · 小位移就有反应");
+        });
+        box.addView(modeBtn);
+
+        final TextView sensVal = settingLabel("滑动灵敏度  " + sens + "%");
+        box.addView(sensVal);
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(90);
+        sb.setProgress(Math.max(0, Math.min(90, sens - 10)));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int p, boolean fromUser) {
+                sens = p + 10;
+                sensVal.setText("滑动灵敏度  " + sens + "%");
+                prefs.edit().putInt("sens", sens).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        box.addView(sb);
+        TextView tip = new TextView(this);
+        tip.setText("往右更省力，往左更稳，改完立刻生效");
+        tip.setTextSize(11);
+        tip.setTextColor(Color.parseColor("#8E8E9C"));
+        box.addView(tip);
+
+        box.addView(settingLabel("关于"));
+        box.addView(settingLine("版本  v" + versionName()));
+        final TextView repo = settingLine("项目地址  github.com/changzheng7001/SwipeClean");
+        repo.setTextColor(Color.parseColor("#7FD1FF"));
+        repo.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/changzheng7001/SwipeClean")));
+            } catch (Exception ignored) { }
+        });
+        box.addView(repo);
+
+        TextView ok = new TextView(this);
+        ok.setText("完成");
+        ok.setTextSize(15);
+        ok.setTextColor(Color.WHITE);
+        ok.setGravity(Gravity.CENTER);
+        ok.setPadding(dp(12), dp(12), dp(12), dp(12));
+        GradientDrawable og = new GradientDrawable();
+        og.setCornerRadius(dp(16));
+        og.setColor(Color.parseColor("#4D3A7BD5"));
+        ok.setBackground(og);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        olp.setMargins(0, dp(16), 0, 0);
+        box.addView(ok, olp);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(sc).create();
+        ok.setOnClickListener(v -> dlg.dismiss());
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.88f);
+            dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private TextView settingLabel(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(12);
+        v.setTextColor(Color.parseColor("#9A9AA8"));
+        v.setPadding(0, dp(16), 0, dp(7));
+        return v;
+    }
+
+    private TextView settingLine(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(13);
+        v.setTextColor(Color.parseColor("#D8D8E2"));
+        v.setPadding(0, dp(3), 0, dp(3));
+        return v;
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
     }
 
     private TextView makeAction(String text, String color, Runnable r) {
@@ -822,15 +961,19 @@ public class MainActivity extends Activity {
                     : getResources().getDisplayMetrics().widthPixels;
             int h = cardHost.getHeight() > 0 ? cardHost.getHeight() : dp(480);
             float ox = 0, oy = 0;
-            if (enterDir == DIR_RIGHT) ox = w;
-            else if (enterDir == DIR_LEFT) ox = -w;
-            else if (enterDir == DIR_TOP) oy = -h;
-            else if (enterDir == DIR_BOTTOM) oy = h;
+            if (enterDir == DIR_RIGHT) ox = w * 0.62f;
+            else if (enterDir == DIR_LEFT) ox = -w * 0.62f;
+            else if (enterDir == DIR_TOP) oy = -h * 0.55f;
+            else if (enterDir == DIR_BOTTOM) oy = h * 0.55f;
             card.setTranslationX(ox);
             card.setTranslationY(oy);
+            card.setScaleX(0.94f);
+            card.setScaleY(0.94f);
             card.animate().cancel();
-            card.setAlpha(0.95f);
-            card.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(240).start();
+            card.setAlpha(0.55f);
+            card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .setDuration(300).start();
             enterDir = DIR_NONE;
         }
     }
@@ -1017,11 +1160,18 @@ public class MainActivity extends Activity {
                     // 1:1 跟手：手指走多少，卡片就走多少
                     v.setTranslationX(dx);
                     v.setTranslationY(dy);
-                    // 轻快跟手：小位移就有反馈，拖远才平滑收住
-                    float rot = dx * 0.05f;
-                    if (rot > 14f) rot = 14f;
-                    else if (rot < -14f) rot = -14f;
-                    v.setRotation(rot);
+                    if (dampMode) {
+                        // 阻尼感：越拖越沉，幅度收得住
+                        float damp = dp(300);
+                        float r = (float) (16f * (1 - Math.exp(-Math.abs(dx) / damp)));
+                        v.setRotation(dx < 0 ? -r : r);
+                    } else {
+                        // 跟手轻快：小位移就有反馈
+                        float rot = dx * 0.05f;
+                        if (rot > 14f) rot = 14f;
+                        else if (rot < -14f) rot = -14f;
+                        v.setRotation(rot);
+                    }
 
                     updateNextCard(dx, dy);
                     if (dx > 0) updatePrevCard(dx);
@@ -1072,12 +1222,15 @@ public class MainActivity extends Activity {
                     float dx = curX - downX;
                     float dy = curY - downY;
                     boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    final float THROW = 620f;
-                    boolean throwLeft = dx < -dp(8) && releaseVx < -THROW;
-                    boolean throwRight = dx > dp(8) && releaseVx > THROW;
-                    if (horizontal && (dx < -dp(44) || throwLeft)) {
+                    final float mul = 60f / Math.max(10, Math.min(100, sens));
+                    final float THROW = 620f * mul;
+                    final int distH = (int) (44 * mul);
+                    final int distV = (int) (50 * mul);
+                    boolean throwLeft = dx < -dp(6) && releaseVx < -THROW;
+                    boolean throwRight = dx > dp(6) && releaseVx > THROW;
+                    if (horizontal && (dx < -dp(distH) || throwLeft)) {
                         commitLater(false);
-                    } else if (horizontal && (dx > dp(44) || throwRight)) {
+                    } else if (horizontal && (dx > dp(distH) || throwRight)) {
                         if (index == 0) {
                             resetCard(v);
                         } else {
@@ -1093,9 +1246,9 @@ public class MainActivity extends Activity {
                                 undoLast(false);
                             }
                         }
-                    } else if (!horizontal && dy < -dp(50)) {
+                    } else if (!horizontal && dy < -dp(distV)) {
                         commit(true);
-                    } else if (!horizontal && dy > dp(50)) {
+                    } else if (!horizontal && dy > dp(distV)) {
                         commit(false);
                     } else {
                         resetCard(v);
@@ -1204,6 +1357,7 @@ public class MainActivity extends Activity {
         final View c = card;
         final Item it = queue.get(index);
         showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
+        enterDir = delete ? DIR_TOP : DIR_BOTTOM;
         // 旧卡搬到飞行层继续滑出，状态立刻推进，新卡同时就位
         liftToFlyLayer(c);
         if (delete) marked.add(it);
@@ -1224,7 +1378,7 @@ public class MainActivity extends Activity {
         liftToFlyLayer(c);
         later.add(it);
         index++;
-        enterDir = DIR_NONE;
+        enterDir = DIR_LEFT;
         showNext();
         c.animate().translationXBy(right ? dp(700) : -dp(700))
                 .rotation(c.getRotation() + (right ? 8f : -8f))
