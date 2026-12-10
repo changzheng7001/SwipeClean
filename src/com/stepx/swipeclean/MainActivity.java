@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
     private final ExecutorService pool_exec = Executors.newSingleThreadExecutor();
     private String currentUriStr;
     private int enterDir = DIR_NONE;   // 下一张卡的入场方向
+    private View flyingOld = null;      // 正在滑出的旧卡，留在原位不搬容器
     private boolean pendingEnter = false;   // 图片还没就绪，等贴好图再播入场动画
 
     private float downY, downX, curY, curX;
@@ -898,8 +899,8 @@ public class MainActivity extends Activity {
         boolean reused = false;
         if (nextCard != null && nextImage != null && currentUriStr.equals(nextImage.getTag())) {
             // 接龙：已加载好的下一张直接提为当前卡，避免销毁重建导致闪一下
-            if (prevCard != null && prevCard.getParent() == cardHost) cardHost.removeView(prevCard);
-            if (card != null && card.getParent() == cardHost) cardHost.removeView(card);
+            if (prevCard != null && prevCard != flyingOld && prevCard.getParent() == cardHost) cardHost.removeView(prevCard);
+            if (card != null && card != flyingOld && card.getParent() == cardHost) cardHost.removeView(card);
             card = nextCard;
             image = nextImage;
             card.setScaleX(1f);
@@ -921,7 +922,10 @@ public class MainActivity extends Activity {
         if (!reused) {
             // 旧卡片先留在下面垫着，等新图加载完再移除，避免黑帧闪烁
             staleViews.clear();
-            for (int i = 0; i < cardHost.getChildCount(); i++) staleViews.add(cardHost.getChildAt(i));
+            for (int i = 0; i < cardHost.getChildCount(); i++) {
+                View ch = cardHost.getChildAt(i);
+                if (ch != flyingOld) staleViews.add(ch);
+            }
             card = new CardView(this);
             card.setAlpha(0f);   // 先透明，等图片贴好再显形
             cardHost.addView(card, new FrameLayout.LayoutParams(
@@ -1110,7 +1114,7 @@ public class MainActivity extends Activity {
 
     private void clearStale() {
         for (View v : staleViews) {
-            if (v != null && v.getParent() == cardHost) cardHost.removeView(v);
+            if (v != null && v != flyingOld && v.getParent() == cardHost) cardHost.removeView(v);
         }
         staleViews.clear();
     }
@@ -1265,26 +1269,23 @@ public class MainActivity extends Activity {
     }
 
 
-    /** 把要飞走的卡片搬到最上层继续画动画，新卡同时就位，两者互不干扰 */
+    /** 让要飞走的卡片留在原位、抬到最上层继续画动画，新卡在下面同时就位 */
     private void liftToFlyLayer(View c) {
-        if (c == null || c.getParent() != cardHost || flyLayer == null) return;
-        int w = cardHost.getWidth(), h = cardHost.getHeight();
-        if (w <= 0 || h <= 0) return;
-        float px = c.getX() + cardHost.getLeft();
-        float py = c.getY() + cardHost.getTop();
+        if (c == null || c.getParent() != cardHost) return;
         c.setOnTouchListener(null);
         c.setClickable(false);
-        cardHost.removeView(c);
-        flyLayer.addView(c, new FrameLayout.LayoutParams(w, h));
-        c.setX(px);
-        c.setY(py);
-        c.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        c.setTranslationZ(dp(12));
+        c.bringToFront();
+        flyingOld = c;
     }
 
     private void releaseFly(View c) {
         if (c == null) return;
         c.animate().cancel();
-        if (flyLayer != null && c.getParent() == flyLayer) flyLayer.removeView(c);
+        if (c.getParent() instanceof ViewGroup) {
+            ((ViewGroup) c.getParent()).removeView(c);
+        }
+        if (flyingOld == c) flyingOld = null;
     }
 
     /** 没到阈值：平滑归位 */
