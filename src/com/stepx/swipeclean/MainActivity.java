@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
     private static final int S_DAY = 1;
     private static final int S_WEEK = 2;
     private static final int S_MONTH = 3;
+    private static final int S_DAYS = 4;
 
     /** 相册里的一张图 */
     private static class Item {
@@ -70,6 +71,7 @@ public class MainActivity extends Activity {
     private int index = 0;
 
     private int filterScope = S_ALL;
+    private final java.util.HashSet<Integer> selDays = new java.util.HashSet<>();
     private boolean filterShot = false;
     private int filterYear, filterMonth, filterDay;
     private String filterLabel = "全部图片";
@@ -97,6 +99,8 @@ public class MainActivity extends Activity {
     private int enterDir = DIR_NONE;   // 下一张卡的入场方向
 
     private float downY, downX, curY, curX;
+    private android.view.VelocityTracker velocityTracker;
+    private float releaseVx, releaseVy;
     private boolean dragging;
 
     @Override
@@ -411,6 +415,8 @@ public class MainActivity extends Activity {
         for (Item it : pool) {
             boolean inRange;
             if (filterScope == S_ALL) inRange = true;
+            else if (filterScope == S_DAYS) inRange =
+                    selDays.contains(it.year * 10000 + it.month * 100 + it.day);
             else inRange = it.added >= from && it.added < to;
             if (!inRange) continue;
             if (filterShot && !it.shot) continue;
@@ -421,6 +427,7 @@ public class MainActivity extends Activity {
         if (filterScope == S_DAY) base = filterYear + "年" + filterMonth + "月" + filterDay + "日";
         else if (filterScope == S_WEEK) base = weekLabel();
         else if (filterScope == S_MONTH) base = filterYear + "年" + filterMonth + "月";
+        else if (filterScope == S_DAYS) base = "选中的 " + selDays.size() + " 天";
         else base = "全部图片";
         filterLabel = filterShot ? base + " · 仅截图" : base;
         filterTitle.setText("范围：" + filterLabel + "  " + queue.size() + " 张");
@@ -478,10 +485,10 @@ public class MainActivity extends Activity {
         scopeRow.setOrientation(LinearLayout.HORIZONTAL);
         scopeRow.setPadding(0, dp(10), 0, 0);
         box.addView(scopeRow);
-        final String[] scopeNames = {"按日", "按周", "按月"};
-        final int[] scopeVals = { S_DAY, S_WEEK, S_MONTH };
-        final TextView[] scopeChips = new TextView[3];
-        for (int i = 0; i < 3; i++) {
+        final String[] scopeNames = {"按日", "按周", "按月", "多选"};
+        final int[] scopeVals = { S_DAY, S_WEEK, S_MONTH, S_DAYS };
+        final TextView[] scopeChips = new TextView[4];
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
             TextView chip = makeChip(scopeNames[i]);
             chip.setOnClickListener(v -> { scopeSel[0] = scopeVals[idx]; render0[0].run(); });
@@ -554,9 +561,22 @@ public class MainActivity extends Activity {
         });
         foot.addView(allBtn);
 
+        final TextView multiBtn = makeFootBtn("开始清理");
+        multiBtn.setOnClickListener(v -> {
+            if (selDays.isEmpty()) {
+                Toast.makeText(MainActivity.this, "先点几天呀", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            filterScope = S_DAYS;
+            filterShot = shotSel[0];
+            dialog.dismiss();
+            applyFilter();
+        });
+        foot.addView(multiBtn);
+
         render0[0] = new Runnable() {
             @Override public void run() {
-                for (int i = 0; i < 3; i++) styleChip(scopeChips[i], scopeVals[i] == scopeSel[0]);
+                for (int i = 0; i < 4; i++) styleChip(scopeChips[i], scopeVals[i] == scopeSel[0]);
                 styleChip(typeChips[0], !shotSel[0]);
                 styleChip(typeChips[1], shotSel[0]);
 
@@ -577,9 +597,14 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                String mode = scopeSel[0] == S_DAY ? "点日期 = 清那一天"
-                        : scopeSel[0] == S_WEEK ? "点日期 = 清那一整周" : "点日期 = 清那一整月";
-                summary.setText("本月共 " + totalAll + " 张（截图 " + shotN + "），点击可选 " + totalPick + " 张\n" + mode + "，左上角可切回全部图片");
+                String mode;
+                if (scopeSel[0] == S_DAY) mode = "点日期 = 清那一天";
+                else if (scopeSel[0] == S_WEEK) mode = "点日期 = 清那一整周";
+                else if (scopeSel[0] == S_MONTH) mode = "点日期 = 清那一整月";
+                else mode = "点多天可自由组合，底部开始清理（已选 " + selDays.size() + " 天）";
+                summary.setText("本月共 " + totalAll + " 张（截图 " + shotN + "），点击可选 " + totalPick + " 张\n" + mode);
+                multiBtn.setVisibility(scopeSel[0] == S_DAYS ? View.VISIBLE : View.GONE);
+                multiBtn.setText("开始清理 " + selDays.size() + " 天");
 
                 java.util.Calendar c = java.util.Calendar.getInstance();
                 c.set(year, month - 1, 1);
@@ -615,14 +640,26 @@ public class MainActivity extends Activity {
                         cn.setGravity(Gravity.CENTER);
                         cn.setTextSize(9);
                         if (cnt > 0) {
+                            boolean picked = selDays.contains(year * 10000 + month * 100 + dayNo);
                             cn.setText(cnt + "");
-                            cn.setTextColor(Color.parseColor("#D9E4FF"));
+                            cn.setTextColor(picked ? Color.WHITE : Color.parseColor("#D9E4FF"));
                             GradientDrawable g = new GradientDrawable();
-                            int a = 45 + (int) (175f * cnt / maxCount);
-                            g.setColor(Color.argb(Math.min(235, a), 58, 123, 213));
+                            if (picked) {
+                                g.setColor(Color.parseColor("#F2A23C"));
+                                g.setStroke(dp(2), Color.WHITE);
+                            } else {
+                                int a = 45 + (int) (175f * cnt / maxCount);
+                                g.setColor(Color.argb(Math.min(235, a), 58, 123, 213));
+                            }
                             g.setCornerRadius(dp(9));
                             cell.setBackground(g);
                             cell.setOnClickListener(v -> {
+                                if (scopeSel[0] == S_DAYS) {
+                                    int key = year * 10000 + month * 100 + dayNo;
+                                    if (!selDays.remove(key)) selDays.add(key);
+                                    render0[0].run();
+                                    return;
+                                }
                                 filterScope = scopeSel[0];
                                 filterShot = shotSel[0];
                                 filterYear = year;
@@ -959,20 +996,25 @@ public class MainActivity extends Activity {
                     curX = downX;
                     dragging = true;
                     v.animate().cancel();
+                    if (velocityTracker == null) velocityTracker = android.view.VelocityTracker.obtain();
+                    velocityTracker.clear();
+                    velocityTracker.addMovement(e);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     if (!dragging) return true;
                     curY = e.getRawY();
                     curX = e.getRawX();
+                    if (velocityTracker != null) velocityTracker.addMovement(e);
                     float dx = curX - downX;
                     float dy = curY - downY;
-                    // 1:1 跟手：手指走多少，卡片就走多少，不做任何缩放
+                    // 1:1 跟手：手指走多少，卡片就走多少
                     v.setTranslationX(dx);
                     v.setTranslationY(dy);
-                    float rot = dx * 0.04f;
-                    if (rot > 18f) rot = 18f;
-                    else if (rot < -18f) rot = -18f;
-                    v.setRotation(rot);
+                    // 阻尼旋转：越拉越"重"，不会一直线性变陡
+                    float maxRot = 16f;
+                    float damp = dp(320);
+                    float rot = (float) (maxRot * (1 - Math.exp(-Math.abs(dx) / damp)));
+                    v.setRotation(dx < 0 ? -rot : rot);
 
                     updateNextCard(dx, dy);
                     if (dx > 0) updatePrevCard(dx);
@@ -1008,12 +1050,22 @@ public class MainActivity extends Activity {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     dragging = false;
+                    releaseVx = 0f;
+                    releaseVy = 0f;
+                    if (velocityTracker != null) {
+                        velocityTracker.addMovement(e);
+                        velocityTracker.computeCurrentVelocity(1000, 6000f);
+                        releaseVx = velocityTracker.getXVelocity();
+                        releaseVy = velocityTracker.getYVelocity();
+                        velocityTracker.recycle();
+                        velocityTracker = null;
+                    }
                     float dx = curX - downX;
                     float dy = curY - downY;
                     boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    if (horizontal && dx < -dp(90)) {
+                    if (horizontal && (dx < -dp(90) || releaseVx < -900)) {
                         commitLater(false);
-                    } else if (horizontal && dx > dp(90)) {
+                    } else if (horizontal && (dx > dp(90) || releaseVx > 900)) {
                         if (index == 0) {
                             resetCard(v);
                         } else {
@@ -1029,9 +1081,9 @@ public class MainActivity extends Activity {
                                 undoLast(false);
                             }
                         }
-                    } else if (!horizontal && dy < -dp(100)) {
+                    } else if (!horizontal && (dy < -dp(100) || releaseVy < -900)) {
                         commit(true);
-                    } else if (!horizontal && dy > dp(100)) {
+                    } else if (!horizontal && (dy > dp(100) || releaseVy > 900)) {
                         commit(false);
                     } else {
                         resetCard(v);
@@ -1049,8 +1101,8 @@ public class MainActivity extends Activity {
         v.setAlpha(1f);
         v.setVisibility(View.VISIBLE);
         v.animate().translationX(0f).translationY(0f).rotation(0f)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f))
-                .setDuration(180).start();
+                .setInterpolator(new android.view.animation.OvershootInterpolator(0.55f))
+                .setDuration(260).start();
         hideHints(null);
         updateNextCard(0f, 0f);
 
@@ -1105,15 +1157,25 @@ public class MainActivity extends Activity {
         backHint.animate().alpha(0f).setDuration(150).start();
     }
 
+    /** 按松手速度算飞出的时长，甩得越快飞得越快 */
+    private int flyDuration(float dist, float v) {
+        float speed = Math.max(1100f, Math.abs(v));
+        int d = (int) (dist / speed * 1000f);
+        return Math.max(150, Math.min(300, d));
+    }
+
     private void commit(boolean delete) {
         if (index < 0 || index >= queue.size()) return;
         final View c = card;
         showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
         if (nextCard != null) {
-            nextCard.animate().translationX(0f).translationY(0f).setDuration(220).start();
+            nextCard.animate().translationX(0f).translationY(0f).setDuration(200).start();
         }
         float targetY = delete ? -dp(900) : dp(900);
-        c.animate().translationY(targetY).alpha(0.3f).setDuration(220)
+        int dur = flyDuration(dp(900), releaseVy);
+        c.animate().translationY(targetY)
+                .rotation(c.getRotation() + (delete ? -6f : 6f))
+                .alpha(0.3f).setDuration(dur)
                 .withEndAction(() -> {
                     if (delete) marked.add(queue.get(index));
                     else kept.add(queue.get(index));
@@ -1130,7 +1192,10 @@ public class MainActivity extends Activity {
         if (nextCard != null) {
             nextCard.animate().translationX(0f).translationY(0f).setDuration(220).start();
         }
-        c.animate().translationX(right ? dp(900) : -dp(900)).alpha(0.3f).setDuration(220)
+        int dur = flyDuration(dp(900), releaseVx);
+        c.animate().translationX(right ? dp(900) : -dp(900))
+                .rotation(c.getRotation() + (right ? 6f : -6f))
+                .alpha(0.3f).setDuration(dur)
                 .withEndAction(() -> {
                     later.add(queue.get(index));
                     index++;
