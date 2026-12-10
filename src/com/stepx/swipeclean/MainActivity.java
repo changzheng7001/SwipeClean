@@ -94,7 +94,9 @@ public class MainActivity extends Activity {
     private LinearLayout topBar;
     private FrameLayout flyLayer;
     private SharedPreferences prefs;
-    private int sens = 60;              // 灵敏度 10~100，越大越省力
+    private int sens = 60;
+    private java.util.Set<String> keptHidden = new java.util.HashSet<>();   // 保留过、以后不再出现的图
+    private boolean keepHide = true;     // 开关：保留后是否不再出现              // 灵敏度 10~100，越大越省力
     private static final int D_LATER = 2;
     private static final int DIR_NONE = 0, DIR_RIGHT = 1, DIR_BOTTOM = 2, DIR_TOP = 3, DIR_LEFT = 4;
 
@@ -190,6 +192,8 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("swipeclean", MODE_PRIVATE);
         sens = prefs.getInt("sens", 60);
+        keptHidden = new java.util.HashSet<>(prefs.getStringSet("kept_hidden", new java.util.HashSet<>()));
+        keepHide = prefs.getBoolean("keep_hide", true);
 
         top.addView(makeAction("筛选", "#FFD166", () -> openFilter()));
         top.addView(makeAction("设置", "#C9B6FF", () -> openSettings()));
@@ -314,6 +318,28 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "已恢复默认手感", Toast.LENGTH_SHORT).show();
         });
         box.addView(reset);
+
+        box.addView(settingLabel("保留记录"));
+        final TextView kt = settingLine("");
+        kt.setTextColor(Color.parseColor("#FFD166"));
+        kt.setText(keepHide ? "保留后不再出现：已开启（点这里关闭）" : "保留后不再出现：已关闭（点这里开启）");
+        kt.setOnClickListener(v -> {
+            keepHide = !keepHide;
+            prefs.edit().putBoolean("keep_hide", keepHide).apply();
+            kt.setText(keepHide ? "保留后不再出现：已开启（点这里关闭）" : "保留后不再出现：已关闭（点这里开启）");
+            applyFilter();
+        });
+        box.addView(kt);
+        TextView hid = settingLine("已设为不再出现：" + keptHidden.size() + " 张（点这里清空）");
+        hid.setTextColor(Color.parseColor("#7FD1FF"));
+        hid.setOnClickListener(v -> {
+            keptHidden.clear();
+            prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>()).apply();
+            hid.setText("已设为不再出现：0 张（点这里清空）");
+            applyFilter();
+            Toast.makeText(this, "已清空，保留过的图会重新出现", Toast.LENGTH_SHORT).show();
+        });
+        box.addView(hid);
 
         box.addView(settingLabel("关于"));
         box.addView(settingLine("版本  v" + versionName()));
@@ -558,6 +584,7 @@ public class MainActivity extends Activity {
             else inRange = it.added >= from && it.added < to;
             if (!inRange) continue;
             if (filterShot && !it.shot) continue;
+            if (keepHide && keptHidden.contains(it.uri.toString())) continue;   // 保留过的不再出现
             queue.add(it);
         }
         index = 0;
@@ -973,6 +1000,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 记下「保留」过的图，下次不再出现 */
+    private void hideKept(String uri) {
+        if (!keepHide) return;
+        if (keptHidden.add(uri)) {
+            prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
+        }
+    }
+
     /** 图贴好后播放入场动画 */
     private void playEnter() {
         if (!pendingEnter || card == null) return;
@@ -1371,8 +1406,12 @@ public class MainActivity extends Activity {
         enterDir = DIR_RIGHT;
         // 旧卡搬到飞行层继续滑出，状态立刻推进，新卡同时就位
         liftToFlyLayer(c);
-        if (delete) marked.add(it);
-        else kept.add(it);
+        if (delete) {
+            marked.add(it);
+        } else {
+            kept.add(it);
+            hideKept(it.uri.toString());
+        }
         index++;
         showNext();
         c.animate().translationY(delete ? -dp(780) : dp(780))
@@ -1408,7 +1447,11 @@ public class MainActivity extends Activity {
         final Item it = queue.get(index);
         int dir = DIR_NONE;
         if (marked.remove(it)) dir = DIR_TOP;          // 原来是删除 → 从上切回
-        else if (kept.remove(it)) dir = DIR_BOTTOM;    // 原来是保留 → 从下切回
+        else if (kept.remove(it)) {
+            dir = DIR_BOTTOM;                          // 原来是保留 → 从下切回
+            keptHidden.remove(it.uri.toString());
+            prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
+        }
         else if (later.remove(it)) dir = DIR_LEFT;     // 原来是稍后 → 从左切回
 
         if (card == null || card.getParent() != cardHost) {
