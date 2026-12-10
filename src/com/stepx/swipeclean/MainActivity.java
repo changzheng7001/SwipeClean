@@ -1172,42 +1172,35 @@ public class MainActivity extends Activity {
     private void commit(boolean delete) {
         if (index < 0 || index >= queue.size()) return;
         final View c = card;
+        final Item it = queue.get(index);
         showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
-        if (nextCard != null) {
-            nextCard.animate().translationX(0f).translationY(0f).setDuration(200).start();
+        // 立刻放行：不等飞出动画结束，下一次滑动马上生效
+        c.setOnTouchListener(null);
+        if (delete) marked.add(it);
+        else kept.add(it);
+        index++;
+        showNext();
+        if (c.getParent() != null) {
+            c.animate().translationY(delete ? -dp(140) : dp(140))
+                    .alpha(0f).setDuration(90).start();
         }
-        float targetY = delete ? -dp(900) : dp(900);
-        int dur = flyDuration(dp(900), releaseVy);
-        c.animate().translationY(targetY)
-                .rotation(c.getRotation() + (delete ? -6f : 6f))
-                .alpha(0.3f).setDuration(dur)
-                .withEndAction(() -> {
-                    if (delete) marked.add(queue.get(index));
-                    else kept.add(queue.get(index));
-                    index++;
-                    hideHints(null);
-                    showNext();
-                }).start();
     }
 
     private void commitLater(boolean right) {
         if (index < 0 || index >= queue.size()) return;
         final View c = card;
+        final Item it = queue.get(index);
         showHint(laterHint, 1f, 0);
-        if (nextCard != null) {
-            nextCard.animate().translationX(0f).translationY(0f).setDuration(220).start();
+        // 立刻放行：下一次滑动不必等飞行动画
+        c.setOnTouchListener(null);
+        later.add(it);
+        index++;
+        enterDir = DIR_NONE;
+        showNext();
+        if (c.getParent() != null) {
+            c.animate().translationX(right ? dp(140) : -dp(140))
+                    .alpha(0f).setDuration(90).start();
         }
-        int dur = flyDuration(dp(900), releaseVx);
-        c.animate().translationX(right ? dp(900) : -dp(900))
-                .rotation(c.getRotation() + (right ? 6f : -6f))
-                .alpha(0.3f).setDuration(dur)
-                .withEndAction(() -> {
-                    later.add(queue.get(index));
-                    index++;
-                    hideHints(null);
-                    enterDir = DIR_NONE;   // 跟手补位已经完成，不再重复入场
-                    showNext();
-                }).start();
     }
 
     private void undoLast() { undoLast(true); }
