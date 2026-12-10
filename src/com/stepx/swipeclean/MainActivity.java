@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
     private LinearLayout loading;
     private LinearLayout trashHint, keepHint, laterHint, backHint;
     private LinearLayout topBar;
+    private FrameLayout flyLayer;
     private static final int D_LATER = 2;
     private static final int DIR_NONE = 0, DIR_RIGHT = 1, DIR_BOTTOM = 2, DIR_TOP = 3, DIR_LEFT = 4;
 
@@ -209,6 +210,12 @@ public class MainActivity extends Activity {
         lt.setTextSize(15);
         loading.addView(lt);
         root.addView(loading);
+
+        flyLayer = new FrameLayout(this);
+        flyLayer.setClipChildren(false);
+        flyLayer.setClipToPadding(false);
+        root.addView(flyLayer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
 
@@ -1100,6 +1107,29 @@ public class MainActivity extends Activity {
         });
     }
 
+
+    /** 把要飞走的卡片搬到最上层继续画动画，新卡同时就位，两者互不干扰 */
+    private void liftToFlyLayer(View c) {
+        if (c == null || c.getParent() != cardHost || flyLayer == null) return;
+        int w = cardHost.getWidth(), h = cardHost.getHeight();
+        if (w <= 0 || h <= 0) return;
+        float px = c.getX() + cardHost.getLeft();
+        float py = c.getY() + cardHost.getTop();
+        c.setOnTouchListener(null);
+        c.setClickable(false);
+        cardHost.removeView(c);
+        flyLayer.addView(c, new FrameLayout.LayoutParams(w, h));
+        c.setX(px);
+        c.setY(py);
+        c.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+    }
+
+    private void releaseFly(View c) {
+        if (c == null) return;
+        c.animate().cancel();
+        if (flyLayer != null && c.getParent() == flyLayer) flyLayer.removeView(c);
+    }
+
     /** 没到阈值：平滑归位 */
     private void resetCard(View v) {
         v.animate().cancel();
@@ -1174,16 +1204,16 @@ public class MainActivity extends Activity {
         final View c = card;
         final Item it = queue.get(index);
         showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
-        // 立刻放行：不等飞出动画结束，下一次滑动马上生效
-        c.setOnTouchListener(null);
+        // 旧卡搬到飞行层继续滑出，状态立刻推进，新卡同时就位
+        liftToFlyLayer(c);
         if (delete) marked.add(it);
         else kept.add(it);
         index++;
         showNext();
-        if (c.getParent() != null) {
-            c.animate().translationY(delete ? -dp(140) : dp(140))
-                    .alpha(0f).setDuration(90).start();
-        }
+        c.animate().translationYBy(delete ? -dp(620) : dp(620))
+                .rotation(c.getRotation() + (delete ? -8f : 8f))
+                .alpha(0.25f).setDuration(190)
+                .withEndAction(() -> releaseFly(c)).start();
     }
 
     private void commitLater(boolean right) {
@@ -1191,16 +1221,15 @@ public class MainActivity extends Activity {
         final View c = card;
         final Item it = queue.get(index);
         showHint(laterHint, 1f, 0);
-        // 立刻放行：下一次滑动不必等飞行动画
-        c.setOnTouchListener(null);
+        liftToFlyLayer(c);
         later.add(it);
         index++;
         enterDir = DIR_NONE;
         showNext();
-        if (c.getParent() != null) {
-            c.animate().translationX(right ? dp(140) : -dp(140))
-                    .alpha(0f).setDuration(90).start();
-        }
+        c.animate().translationXBy(right ? dp(700) : -dp(700))
+                .rotation(c.getRotation() + (right ? 8f : -8f))
+                .alpha(0.25f).setDuration(190)
+                .withEndAction(() -> releaseFly(c)).start();
     }
 
     private void undoLast() { undoLast(true); }
