@@ -1010,11 +1010,11 @@ public class MainActivity extends Activity {
                     // 1:1 跟手：手指走多少，卡片就走多少
                     v.setTranslationX(dx);
                     v.setTranslationY(dy);
-                    // 阻尼旋转：越拉越"重"，不会一直线性变陡
-                    float maxRot = 16f;
-                    float damp = dp(320);
-                    float rot = (float) (maxRot * (1 - Math.exp(-Math.abs(dx) / damp)));
-                    v.setRotation(dx < 0 ? -rot : rot);
+                    // 轻快跟手：小位移就有反馈，拖远才平滑收住
+                    float rot = dx * 0.05f;
+                    if (rot > 14f) rot = 14f;
+                    else if (rot < -14f) rot = -14f;
+                    v.setRotation(rot);
 
                     updateNextCard(dx, dy);
                     if (dx > 0) updatePrevCard(dx);
@@ -1065,12 +1065,12 @@ public class MainActivity extends Activity {
                     float dx = curX - downX;
                     float dy = curY - downY;
                     boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    final float THROW = 1500f;
+                    final float THROW = 1100f;
                     boolean throwLeft = dx < -dp(24) && releaseVx < -THROW;
                     boolean throwRight = dx > dp(24) && releaseVx > THROW;
-                    if (horizontal && (dx < -dp(90) || throwLeft)) {
+                    if (horizontal && (dx < -dp(64) || throwLeft)) {
                         commitLater(false);
-                    } else if (horizontal && (dx > dp(90) || throwRight)) {
+                    } else if (horizontal && (dx > dp(64) || throwRight)) {
                         if (index == 0) {
                             resetCard(v);
                         } else {
@@ -1086,9 +1086,9 @@ public class MainActivity extends Activity {
                                 undoLast(false);
                             }
                         }
-                    } else if (!horizontal && dy < -dp(100)) {
+                    } else if (!horizontal && dy < -dp(72)) {
                         commit(true);
-                    } else if (!horizontal && dy > dp(100)) {
+                    } else if (!horizontal && dy > dp(72)) {
                         commit(false);
                     } else {
                         resetCard(v);
@@ -1106,8 +1106,8 @@ public class MainActivity extends Activity {
         v.setAlpha(1f);
         v.setVisibility(View.VISIBLE);
         v.animate().translationX(0f).translationY(0f).rotation(0f)
-                .setInterpolator(new android.view.animation.OvershootInterpolator(0.55f))
-                .setDuration(260).start();
+                .setInterpolator(new android.view.animation.OvershootInterpolator(0.18f))
+                .setDuration(170).start();
         hideHints(null);
         updateNextCard(0f, 0f);
 
