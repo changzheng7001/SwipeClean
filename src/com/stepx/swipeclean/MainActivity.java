@@ -1403,7 +1403,7 @@ public class MainActivity extends Activity {
         else if (later.remove(it)) dir = DIR_LEFT;     // 原来是稍后 → 从左切回
 
         if (card == null || card.getParent() != cardHost) {
-            enterDir = animateEnter ? DIR_RIGHT : DIR_NONE;
+            enterDir = animateEnter ? DIR_LEFT : DIR_NONE;   // 右划撤回：新图从左侧进来
             showNext();
             return;
         }
