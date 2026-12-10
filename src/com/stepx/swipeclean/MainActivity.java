@@ -1050,6 +1050,8 @@ public class MainActivity extends Activity {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     dragging = false;
+                    curX = e.getRawX();
+                    curY = e.getRawY();
                     releaseVx = 0f;
                     releaseVy = 0f;
                     if (velocityTracker != null) {
@@ -1063,9 +1065,12 @@ public class MainActivity extends Activity {
                     float dx = curX - downX;
                     float dy = curY - downY;
                     boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    if (horizontal && (dx < -dp(90) || releaseVx < -900)) {
+                    final float THROW = 1500f;
+                    boolean throwLeft = dx < -dp(24) && releaseVx < -THROW;
+                    boolean throwRight = dx > dp(24) && releaseVx > THROW;
+                    if (horizontal && (dx < -dp(90) || throwLeft)) {
                         commitLater(false);
-                    } else if (horizontal && (dx > dp(90) || releaseVx > 900)) {
+                    } else if (horizontal && (dx > dp(90) || throwRight)) {
                         if (index == 0) {
                             resetCard(v);
                         } else {
@@ -1081,9 +1086,9 @@ public class MainActivity extends Activity {
                                 undoLast(false);
                             }
                         }
-                    } else if (!horizontal && (dy < -dp(100) || releaseVy < -900)) {
+                    } else if (!horizontal && dy < -dp(100)) {
                         commit(true);
-                    } else if (!horizontal && (dy > dp(100) || releaseVy > 900)) {
+                    } else if (!horizontal && dy > dp(100)) {
                         commit(false);
                     } else {
                         resetCard(v);
