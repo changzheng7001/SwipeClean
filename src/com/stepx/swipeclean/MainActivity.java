@@ -94,7 +94,6 @@ public class MainActivity extends Activity {
     private LinearLayout topBar;
     private FrameLayout flyLayer;
     private SharedPreferences prefs;
-    private boolean dampMode = false;   // true=阻尼感  false=跟手轻快
     private int sens = 60;              // 灵敏度 10~100，越大越省力
     private static final int D_LATER = 2;
     private static final int DIR_NONE = 0, DIR_RIGHT = 1, DIR_BOTTOM = 2, DIR_TOP = 3, DIR_LEFT = 4;
@@ -188,7 +187,6 @@ public class MainActivity extends Activity {
         left.addView(filterTitle);
 
         prefs = getSharedPreferences("swipeclean", MODE_PRIVATE);
-        dampMode = prefs.getBoolean("damp", false);
         sens = prefs.getInt("sens", 60);
 
         top.addView(makeAction("筛选", "#FFD166", () -> openFilter()));
@@ -282,25 +280,6 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         box.addView(title);
 
-        box.addView(settingLabel("手感模式"));
-        final TextView modeBtn = new TextView(this);
-        modeBtn.setTextSize(14);
-        modeBtn.setTextColor(Color.parseColor("#FFD166"));
-        modeBtn.setGravity(Gravity.CENTER);
-        modeBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
-        GradientDrawable mg = new GradientDrawable();
-        mg.setCornerRadius(dp(14));
-        mg.setColor(Color.parseColor("#33FFFFFF"));
-        mg.setStroke(dp(1), Color.parseColor("#45FFFFFF"));
-        modeBtn.setBackground(mg);
-        modeBtn.setText(dampMode ? "阻尼感 · 越拖越沉" : "跟手轻快 · 小位移就有反应");
-        modeBtn.setOnClickListener(v -> {
-            dampMode = !dampMode;
-            prefs.edit().putBoolean("damp", dampMode).apply();
-            modeBtn.setText(dampMode ? "阻尼感 · 越拖越沉" : "跟手轻快 · 小位移就有反应");
-        });
-        box.addView(modeBtn);
-
         final TextView sensVal = settingLabel("滑动灵敏度  " + sens + "%");
         box.addView(sensVal);
         SeekBar sb = new SeekBar(this);
@@ -318,10 +297,21 @@ public class MainActivity extends Activity {
         });
         box.addView(sb);
         TextView tip = new TextView(this);
-        tip.setText("往右更省力，往左更稳，改完立刻生效");
+        tip.setText("往右更省力，往左更稳；默认 60% 就是原来的手感");
         tip.setTextSize(11);
         tip.setTextColor(Color.parseColor("#8E8E9C"));
         box.addView(tip);
+
+        TextView reset = settingLine("恢复默认灵敏度（60%）");
+        reset.setTextColor(Color.parseColor("#FFD166"));
+        reset.setOnClickListener(v -> {
+            sens = 60;
+            prefs.edit().putInt("sens", 60).apply();
+            sb.setProgress(50);
+            sensVal.setText("滑动灵敏度  60%");
+            Toast.makeText(this, "已恢复默认手感", Toast.LENGTH_SHORT).show();
+        });
+        box.addView(reset);
 
         box.addView(settingLabel("关于"));
         box.addView(settingLine("版本  v" + versionName()));
@@ -1160,18 +1150,11 @@ public class MainActivity extends Activity {
                     // 1:1 跟手：手指走多少，卡片就走多少
                     v.setTranslationX(dx);
                     v.setTranslationY(dy);
-                    if (dampMode) {
-                        // 阻尼感：越拖越沉，幅度收得住
-                        float damp = dp(300);
-                        float r = (float) (16f * (1 - Math.exp(-Math.abs(dx) / damp)));
-                        v.setRotation(dx < 0 ? -r : r);
-                    } else {
-                        // 跟手轻快：小位移就有反馈
-                        float rot = dx * 0.05f;
-                        if (rot > 14f) rot = 14f;
-                        else if (rot < -14f) rot = -14f;
-                        v.setRotation(rot);
-                    }
+                    // 默认手感：小位移就有反馈，拖远平滑收住
+                    float rot = dx * 0.05f;
+                    if (rot > 14f) rot = 14f;
+                    else if (rot < -14f) rot = -14f;
+                    v.setRotation(rot);
 
                     updateNextCard(dx, dy);
                     if (dx > 0) updatePrevCard(dx);
@@ -1294,19 +1277,17 @@ public class MainActivity extends Activity {
         hideHints(null);
         updateNextCard(0f, 0f);
 
-        // 兜底：动画结束后若没归位，强制拉回来，避免卡片弹飞后消失
+        // 兜底：只处理这张卡自己没归位的情况，且避开换卡与入场动画
         v.postDelayed(() -> {
-            if (card == null || card.getParent() != cardHost) return;
-            if (Math.abs(card.getTranslationX()) > 1f || Math.abs(card.getTranslationY()) > 1f
-                    || card.getAlpha() < 1f) {
-                card.animate().cancel();
-                card.setTranslationX(0f);
-                card.setTranslationY(0f);
-                card.setRotation(0f);
-                card.setAlpha(1f);
-                card.setVisibility(View.VISIBLE);
+            if (card != v || v.getParent() != cardHost) return;
+            if (enterDir != DIR_NONE) return;
+            if (v.animate() != null && Math.abs(v.getTranslationX()) > 1f) return;
+            if (Math.abs(v.getTranslationY()) > 1f || v.getAlpha() < 1f) {
+                v.setTranslationY(0f);
+                v.setAlpha(1f);
+                v.setVisibility(View.VISIBLE);
             }
-        }, 300);
+        }, 700);
         if (prevCard != null) {
             int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
                     : getResources().getDisplayMetrics().widthPixels;
@@ -1357,7 +1338,7 @@ public class MainActivity extends Activity {
         final View c = card;
         final Item it = queue.get(index);
         showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
-        enterDir = delete ? DIR_TOP : DIR_BOTTOM;
+        enterDir = delete ? DIR_BOTTOM : DIR_TOP;
         // 旧卡搬到飞行层继续滑出，状态立刻推进，新卡同时就位
         liftToFlyLayer(c);
         if (delete) marked.add(it);
@@ -1378,7 +1359,7 @@ public class MainActivity extends Activity {
         liftToFlyLayer(c);
         later.add(it);
         index++;
-        enterDir = DIR_LEFT;
+        enterDir = DIR_RIGHT;
         showNext();
         c.animate().translationXBy(right ? dp(700) : -dp(700))
                 .rotation(c.getRotation() + (right ? 8f : -8f))
