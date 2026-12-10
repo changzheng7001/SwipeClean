@@ -1429,17 +1429,17 @@ public class MainActivity extends Activity {
         prefetch(it.uri);
 
         if (animateEnter && dir != DIR_NONE) {
+            // 撤回后同样统一从右侧滑入，时长跟随灵敏度
             int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
                     : getResources().getDisplayMetrics().widthPixels;
-            int h = cardHost.getHeight() > 0 ? cardHost.getHeight() : dp(480);
-            float ox = 0, oy = 0;
-            if (dir == DIR_LEFT) ox = -w;
-            else if (dir == DIR_TOP) oy = -h;
-            else if (dir == DIR_BOTTOM) oy = h;
-            card.setTranslationX(ox);
-            card.setTranslationY(oy);
-            card.setAlpha(0.95f);
-            card.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(240).start();
+            card.setTranslationX(w * 0.62f);
+            card.setTranslationY(0f);
+            card.setScaleX(0.94f);
+            card.setScaleY(0.94f);
+            card.setAlpha(0.55f);
+            card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .setDuration(enterDuration()).start();
         }
     }
 
