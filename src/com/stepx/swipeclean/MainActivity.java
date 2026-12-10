@@ -1065,12 +1065,12 @@ public class MainActivity extends Activity {
                     float dx = curX - downX;
                     float dy = curY - downY;
                     boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    final float THROW = 1100f;
-                    boolean throwLeft = dx < -dp(24) && releaseVx < -THROW;
-                    boolean throwRight = dx > dp(24) && releaseVx > THROW;
-                    if (horizontal && (dx < -dp(64) || throwLeft)) {
+                    final float THROW = 620f;
+                    boolean throwLeft = dx < -dp(8) && releaseVx < -THROW;
+                    boolean throwRight = dx > dp(8) && releaseVx > THROW;
+                    if (horizontal && (dx < -dp(44) || throwLeft)) {
                         commitLater(false);
-                    } else if (horizontal && (dx > dp(64) || throwRight)) {
+                    } else if (horizontal && (dx > dp(44) || throwRight)) {
                         if (index == 0) {
                             resetCard(v);
                         } else {
@@ -1086,9 +1086,9 @@ public class MainActivity extends Activity {
                                 undoLast(false);
                             }
                         }
-                    } else if (!horizontal && dy < -dp(72)) {
+                    } else if (!horizontal && dy < -dp(50)) {
                         commit(true);
-                    } else if (!horizontal && dy > dp(72)) {
+                    } else if (!horizontal && dy > dp(50)) {
                         commit(false);
                     } else {
                         resetCard(v);
