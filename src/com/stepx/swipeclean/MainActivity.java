@@ -297,7 +297,7 @@ public class MainActivity extends Activity {
         });
         box.addView(sb);
         TextView tip = new TextView(this);
-        tip.setText("往右更省力，往左更稳；默认 60% 就是原来的手感");
+        tip.setText("往右更省力、滑入更快；往左更稳、滑入更慢。默认 60% 就是原来的手感");
         tip.setTextSize(11);
         tip.setTextColor(Color.parseColor("#8E8E9C"));
         box.addView(tip);
@@ -963,9 +963,15 @@ public class MainActivity extends Activity {
             card.setAlpha(0.55f);
             card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
                     .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                    .setDuration(300).start();
+                    .setDuration(enterDuration()).start();
             enterDir = DIR_NONE;
         }
+    }
+
+    /** 入场时长：灵敏度越低，滑入越慢，动画看得更完整 */
+    private int enterDuration() {
+        int s = Math.max(10, Math.min(100, sens));
+        return (int) (470 - 2.1f * s);   // 100%→260ms  60%→344ms  10%→449ms
     }
 
     /** 新的下一张垫在最底层，平时停在右侧屏外 */
@@ -1338,7 +1344,7 @@ public class MainActivity extends Activity {
         final View c = card;
         final Item it = queue.get(index);
         showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
-        enterDir = delete ? DIR_BOTTOM : DIR_TOP;
+        enterDir = DIR_RIGHT;
         // 旧卡搬到飞行层继续滑出，状态立刻推进，新卡同时就位
         liftToFlyLayer(c);
         if (delete) marked.add(it);
