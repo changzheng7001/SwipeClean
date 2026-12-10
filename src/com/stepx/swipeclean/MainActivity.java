@@ -1247,9 +1247,9 @@ public class MainActivity extends Activity {
                         } else {
                             // 撤回：旧卡立刻飞走，状态马上回退，右手快速连滑也不丢
                             liftToFlyLayer(v);
-                            v.animate().translationXBy(dp(700))
-                                    .rotation(v.getRotation() + 8f)
-                                    .alpha(0.25f).setDuration(190)
+                            v.animate().translationX(dp(780))
+                                    .rotation(v.getRotation() + 10f)
+                                    .alpha(0.55f).setDuration(240)
                                     .withEndAction(() -> releaseFly(v)).start();
                             hideHints(null);
                             undoLast(true);
@@ -1269,13 +1269,21 @@ public class MainActivity extends Activity {
     }
 
 
-    /** 让要飞走的卡片留在原位、抬到最上层继续画动画，新卡在下面同时就位 */
+    /** 把旧卡搬到最上层飞行层，按原始偏移精确定位，滑出动画才看得见 */
     private void liftToFlyLayer(View c) {
-        if (c == null || c.getParent() != cardHost) return;
+        if (c == null || c.getParent() != cardHost || flyLayer == null) return;
+        int w = cardHost.getWidth(), h = cardHost.getHeight();
+        if (w <= 0 || h <= 0) return;
+        float tx = c.getTranslationX(), ty = c.getTranslationY();
         c.setOnTouchListener(null);
         c.setClickable(false);
-        c.setTranslationZ(dp(12));
-        c.bringToFront();
+        cardHost.removeView(c);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.leftMargin = cardHost.getLeft() + Math.round(tx);
+        lp.topMargin = cardHost.getTop() + Math.round(ty);
+        flyLayer.addView(c, lp);
+        c.setTranslationX(0f);
+        c.setTranslationY(0f);
         flyingOld = c;
     }
 
@@ -1367,9 +1375,9 @@ public class MainActivity extends Activity {
         else kept.add(it);
         index++;
         showNext();
-        c.animate().translationYBy(delete ? -dp(620) : dp(620))
-                .rotation(c.getRotation() + (delete ? -8f : 8f))
-                .alpha(0.25f).setDuration(190)
+        c.animate().translationY(delete ? -dp(780) : dp(780))
+                .rotation(c.getRotation() + (delete ? -10f : 10f))
+                .alpha(0.55f).setDuration(240)
                 .withEndAction(() -> releaseFly(c)).start();
     }
 
@@ -1383,9 +1391,9 @@ public class MainActivity extends Activity {
         index++;
         enterDir = DIR_RIGHT;
         showNext();
-        c.animate().translationXBy(right ? dp(700) : -dp(700))
-                .rotation(c.getRotation() + (right ? 8f : -8f))
-                .alpha(0.25f).setDuration(190)
+        c.animate().translationX(right ? dp(780) : -dp(780))
+                .rotation(c.getRotation() + (right ? 10f : -10f))
+                .alpha(0.55f).setDuration(240)
                 .withEndAction(() -> releaseFly(c)).start();
     }
 
