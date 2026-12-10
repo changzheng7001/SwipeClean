@@ -971,7 +971,7 @@ public class MainActivity extends Activity {
     /** 入场时长：灵敏度越低，滑入越慢，动画看得更完整 */
     private int enterDuration() {
         int s = Math.max(10, Math.min(100, sens));
-        return (int) (470 - 2.1f * s);   // 100%→260ms  60%→344ms  10%→449ms
+        return (int) (340 - 1.8f * s);   // 100%→160ms  60%→232ms  10%→322ms
     }
 
     /** 新的下一张垫在最底层，平时停在右侧屏外 */
@@ -1142,6 +1142,11 @@ public class MainActivity extends Activity {
                     curX = downX;
                     dragging = true;
                     v.animate().cancel();
+                    if (v.getScaleX() != 1f || v.getScaleY() != 1f) {
+                        v.setScaleX(1f);
+                        v.setScaleY(1f);
+                    }
+                    if (v.getAlpha() < 1f) v.setAlpha(1f);
                     if (velocityTracker == null) velocityTracker = android.view.VelocityTracker.obtain();
                     velocityTracker.clear();
                     velocityTracker.addMovement(e);
@@ -1223,17 +1228,14 @@ public class MainActivity extends Activity {
                         if (index == 0) {
                             resetCard(v);
                         } else {
-                            int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
-                                    : getResources().getDisplayMetrics().widthPixels;
-                            v.animate().translationX(w).translationY(0f).rotation(4f)
-                                    .alpha(0.35f).setDuration(180).start();
-                            if (prevCard != null) {
-                                prevCard.animate().translationX(0f).translationY(0f).setDuration(180)
-                                        .withEndAction(() -> { hideHints(null); undoLast(false); }).start();
-                            } else {
-                                hideHints(null);
-                                undoLast(false);
-                            }
+                            // 撤回：旧卡立刻飞走，状态马上回退，右手快速连滑也不丢
+                            liftToFlyLayer(v);
+                            v.animate().translationXBy(dp(700))
+                                    .rotation(v.getRotation() + 8f)
+                                    .alpha(0.25f).setDuration(190)
+                                    .withEndAction(() -> releaseFly(v)).start();
+                            hideHints(null);
+                            undoLast(true);
                         }
                     } else if (!horizontal && dy < -dp(distV)) {
                         commit(true);
@@ -1388,7 +1390,7 @@ public class MainActivity extends Activity {
         else if (later.remove(it)) dir = DIR_LEFT;     // 原来是稍后 → 从左切回
 
         if (card == null || card.getParent() != cardHost) {
-            enterDir = animateEnter ? dir : DIR_NONE;
+            enterDir = animateEnter ? DIR_RIGHT : DIR_NONE;
             showNext();
             return;
         }
