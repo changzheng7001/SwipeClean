@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
     private final ExecutorService pool_exec = Executors.newSingleThreadExecutor();
     private String currentUriStr;
     private int enterDir = DIR_NONE;   // 下一张卡的入场方向
+    private boolean pendingEnter = false;   // 图片还没就绪，等贴好图再播入场动画
 
     private float downY, downX, curY, curX;
     private android.view.VelocityTracker velocityTracker;
@@ -960,12 +961,23 @@ public class MainActivity extends Activity {
             card.setScaleX(0.94f);
             card.setScaleY(0.94f);
             card.animate().cancel();
-            card.setAlpha(0.55f);
-            card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                    .setDuration(enterDuration()).start();
+            card.setAlpha(0f);   // 等图贴好再露脸
+            pendingEnter = true;
             enterDir = DIR_NONE;
+            // 图片还没贴好就先停在起点，等 bind 完成再播，避免动画跑在空白卡上
+            if (image != null && image.getDrawable() != null) playEnter();
         }
+    }
+
+    /** 图贴好后播放入场动画 */
+    private void playEnter() {
+        if (!pendingEnter || card == null) return;
+        pendingEnter = false;
+        card.animate().cancel();
+        card.setAlpha(0.35f);
+        card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .setDuration(enterDuration()).start();
     }
 
     /** 入场时长：灵敏度越低，滑入越慢，动画看得更完整 */
@@ -1077,7 +1089,8 @@ public class MainActivity extends Activity {
         boolean isCurrent = iv == image;
         if (isCurrent) {
             clearStale();
-            if (card != null) card.setAlpha(1f);
+            if (card != null && !pendingEnter) card.setAlpha(1f);
+            playEnter();
         }
         if (bm == null) {
             iv.setImageDrawable(null);
