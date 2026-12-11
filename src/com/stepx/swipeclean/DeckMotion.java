@@ -53,8 +53,8 @@ final class DeckMotion {
 
     static float undoPull(float x, float y, float width, float slop) {
         if (width <= 0f || x <= slop || x < Math.abs(y) * .95f) return 0f;
-        float t = Math.max(0f, Math.min(1f, (x - slop) / (width * .34f)));
-        return (float) Math.sqrt(t);
+        float t = Math.max(0f, Math.min(1f, (x - slop) / (width * .56f)));
+        return t * t * (3f - 2f * t);
     }
 
     static float softSettle(float input) {

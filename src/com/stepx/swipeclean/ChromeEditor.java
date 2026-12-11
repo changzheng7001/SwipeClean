@@ -45,7 +45,7 @@ final class ChromeEditor {
 
     private void render() {
         content.removeAllViews();
-        TextView help = text("长按拖动，可换行或改变顺序。点一下也可换区。设置键不能隐藏，统计条始终可见。");
+        TextView help = text("长按拖动，可换行或改变顺序。点一下也可换区。待清理、已保留、稍后也能移动；设置键不能隐藏。");
         help.setPadding(dp(2), 0, dp(2), dp(8));
         content.addView(help);
         for (int z = 0; z < names.length; z++) {

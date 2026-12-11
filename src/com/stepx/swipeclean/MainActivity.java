@@ -99,7 +99,11 @@ public class MainActivity extends Activity {
     private boolean frostAtRest;
     private int trashedCount;
     private final java.util.Map<String, ReviewState.Decision> priorDecisions = new java.util.HashMap<>();
-    private LinearLayout controls;
+    private View edgeCue;
+    private DeckMotion.Direction cueSide, entryTint;
+    private SwipeFeedback feedback;
+    private boolean hapticsEnabled, soundsEnabled;
+    private static final long ENTRY_MS = 325L;
     private ReviewState reviewState;
     private boolean loadingLibrary, inLater;
     private int loadGeneration;
@@ -139,6 +143,9 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = getSharedPreferences("swipeclean", MODE_PRIVATE);
         sens = prefs.getInt("sens", 60);
+        feedback = new SwipeFeedback(this);
+        hapticsEnabled = prefs.getBoolean("swipe_haptics", true);
+        soundsEnabled = prefs.getBoolean("swipe_sounds", true);
         insetDeck = prefs.getBoolean("inset_deck_v2", prefs.getBoolean("uncropped_photo", false));
         hintStyle = Math.max(0, Math.min(2, prefs.getInt("swipe_hint_style", 0)));
         chromeLayout = new ChromeLayout(prefs.getString("tools_layout", null));
@@ -158,7 +165,7 @@ public class MainActivity extends Activity {
             if (pending != null) pendingTrash = pending;
         }
         buildUi();
-        if (b == null && !prefs.getBoolean("tutorial_v2_done", false)) {
+        if (b == null && !prefs.getBoolean("tutorial_v3_done", false)) {
             getWindow().getDecorView().post(() -> {
                 if (!isFinishing() && !isDestroyed()) openTutorial();
             });
@@ -199,6 +206,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (feedback != null) feedback.close();
         pool_exec.shutdownNow();
         previewExecutor.shutdownNow();
         cache.evictAll();
@@ -214,6 +222,10 @@ public class MainActivity extends Activity {
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
+        edgeCue = new View(this);
+        edgeCue.setAlpha(0f);
+        edgeCue.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(edgeCue, new FrameLayout.LayoutParams(-1, -1));
         // The photo plane is truly edge-to-edge. Insets move the controls, not the image.
         cardHost = new FrameLayout(this);
         cardHost.setClipChildren(false);
@@ -247,32 +259,21 @@ public class MainActivity extends Activity {
         statePanel.setMargins(dp(26), 0, dp(26), 0);
         root.addView(loading, statePanel);
 
-        topTools = toolRow();
+        topTools = new LinearLayout(this);
+        topTools.setOrientation(LinearLayout.VERTICAL);
         headerFrost = glassChrome(topTools);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         root.addView(topTools, tlp);
 
         bottomChrome = new LinearLayout(this);
         bottomChrome.setOrientation(LinearLayout.VERTICAL);
-        bottomTools = toolRow();
-        bottomTools.setBackground(glass(25, true));
-        LinearLayout.LayoutParams low = new LinearLayout.LayoutParams(-1, dp(48));
+        bottomTools = new LinearLayout(this);
+        bottomTools.setOrientation(LinearLayout.VERTICAL);
+        footerFrost = glassChrome(bottomTools);
+        LinearLayout.LayoutParams low = new LinearLayout.LayoutParams(-1, -2);
         low.bottomMargin = dp(6);
         bottomChrome.addView(bottomTools, low);
 
-        controls = new LinearLayout(this);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-        controls.setPadding(dp(4), dp(4), dp(4), dp(4));
-        footerFrost = glassChrome(controls);
-        statsReview = stat(R.drawable.ic_trash, "待清理", "#FFD4DC", this::openReview);
-        statsKeep = stat(R.drawable.ic_keep, "已保留", "#CBF9E8", () -> commit(false));
-        statsLater = stat(R.drawable.ic_later, "稍后", "#CBEAFF", this::commitLater);
-        controls.addView(statsReview, new LinearLayout.LayoutParams(0, -1, 1));
-        controls.addView(hairline(), new LinearLayout.LayoutParams(dp(1), dp(30)));
-        controls.addView(statsKeep, new LinearLayout.LayoutParams(0, -1, 1));
-        controls.addView(hairline(), new LinearLayout.LayoutParams(dp(1), dp(30)));
-        controls.addView(statsLater, new LinearLayout.LayoutParams(0, -1, 1));
-        bottomChrome.addView(controls, new LinearLayout.LayoutParams(-1, dp(62)));
         FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         root.addView(bottomChrome, footer);
         renderToolbars();
@@ -318,43 +319,62 @@ public class MainActivity extends Activity {
         counter = null;
         locationControl = null;
         fitControl = null;
+        statsReview = statsKeep = statsLater = null;
         renderTools(topTools, ChromeLayout.TOP);
         renderTools(bottomTools, ChromeLayout.BOTTOM);
         updateFitControl();
-        updatePosition();
+        updateSessionUi();
         scene.post(this::updateDeckBounds);
     }
 
-    private void renderTools(LinearLayout row, int zone) {
-        row.removeAllViews();
+    private void renderTools(LinearLayout shelf, int zone) {
+        shelf.removeAllViews();
         List<String> order = chromeLayout.row(zone);
-        row.setVisibility(order.isEmpty() ? View.GONE : View.VISIBLE);
-        for (String key : order) {
-            View button;
-            switch (key) {
-                case ChromeLayout.UNDO: button = iconControl(R.drawable.ic_back, "撤回上一张", this::undoLast); break;
-                case ChromeLayout.BOARD: button = iconControl(R.drawable.ic_overview, "四堆总览", this::openOverview); break;
-                case ChromeLayout.REVIEW: button = iconControl(R.drawable.ic_review, "复核待清理", this::openReview); break;
-                case ChromeLayout.FRAME:
-                    fitControl = iconControl(R.drawable.ic_frame, "", this::togglePhotoFit);
-                    button = fitControl;
-                    break;
-                case ChromeLayout.FILTER:
-                    counter = label("", 14, "#FFFFFF");
-                    counter.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    counter.setSingleLine();
-                    counter.setGravity(Gravity.CENTER);
-                    tintText(counter);
-                    counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
-                    counter.setFocusable(true);
-                    counter.setOnClickListener(v -> openFilter());
-                    locationControl = counter;
-                    button = counter;
-                    break;
-                default: button = iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings);
+        shelf.setVisibility(order.isEmpty() ? View.GONE : View.VISIBLE);
+        int rows = (order.size() + 4) / 5;
+        for (int group = 0; group < rows; group++) {
+            int from = group * order.size() / rows;
+            int to = (group + 1) * order.size() / rows;
+            LinearLayout row = toolRow();
+            boolean tall = false;
+            for (int i = from; i < to; i++) {
+                String key = order.get(i);
+                View button;
+                switch (key) {
+                    case ChromeLayout.UNDO: button = iconControl(R.drawable.ic_back, "撤回上一张", this::undoLast); break;
+                    case ChromeLayout.BOARD: button = iconControl(R.drawable.ic_overview, "四堆总览", this::openOverview); break;
+                    case ChromeLayout.REVIEW: button = iconControl(R.drawable.ic_review, "复核待清理", this::openReview); break;
+                    case ChromeLayout.FRAME:
+                        fitControl = iconControl(R.drawable.ic_frame, "", this::togglePhotoFit);
+                        button = fitControl;
+                        break;
+                    case ChromeLayout.FILTER:
+                        counter = label("", 14, "#FFFFFF");
+                        counter.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                        counter.setSingleLine();
+                        counter.setGravity(Gravity.CENTER);
+                        tintText(counter);
+                        counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
+                        counter.setFocusable(true);
+                        counter.setOnClickListener(v -> openFilter());
+                        locationControl = counter;
+                        button = counter;
+                        break;
+                    case ChromeLayout.TRASH_STAT:
+                        statsReview = stat(R.drawable.ic_trash, "待清理", "#FFFFFF", this::openReview);
+                        button = statsReview; tall = true; break;
+                    case ChromeLayout.KEEP_STAT:
+                        statsKeep = stat(R.drawable.ic_keep, "已保留", "#FFFFFF", () -> commit(false));
+                        button = statsKeep; tall = true; break;
+                    case ChromeLayout.LATER_STAT:
+                        statsLater = stat(R.drawable.ic_later, "稍后", "#FFFFFF", this::commitLater);
+                        button = statsLater; tall = true; break;
+                    default: button = iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings);
+                }
+                button.setOnLongClickListener(v -> { openLayoutEditor(); return true; });
+                row.addView(button, new LinearLayout.LayoutParams(0, -1, key.equals(ChromeLayout.FILTER) ? 1.35f : 1f));
             }
-            button.setOnLongClickListener(v -> { openLayoutEditor(); return true; });
-            row.addView(button, new LinearLayout.LayoutParams(0, -1, key.equals(ChromeLayout.FILTER) ? 1.35f : 1f));
+            shelf.addView(row, new LinearLayout.LayoutParams(-1, dp(tall ? 58 : 48)));
         }
     }
 
@@ -372,10 +392,10 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) cardHost.getLayoutParams();
         int left = insetDeck ? safeLeft + dp(12) : 0;
         int right = insetDeck ? safeRight + dp(12) : 0;
-        int top = insetDeck ? (topTools.getVisibility() == View.VISIBLE
-                ? Math.max(safeTop, topTools.getBottom()) : safeTop) + dp(8) : 0;
-        int bottom = insetDeck ? Math.max(safeBottom,
-                scene.getHeight() - bottomChrome.getTop()) + dp(8) : 0;
+        int top = insetDeck ? Math.max(dp(96), (topTools.getVisibility() == View.VISIBLE
+                ? Math.max(safeTop, topTools.getBottom()) : safeTop) + dp(8)) : 0;
+        int bottom = insetDeck ? Math.max(dp(96), Math.max(safeBottom, bottomTools.getVisibility() == View.VISIBLE
+                ? scene.getHeight() - bottomChrome.getTop() : safeBottom) + dp(8)) : 0;
         if (scene.getHeight() > 0 && top + bottom > scene.getHeight() - dp(80)) {
             top = safeTop;
             bottom = safeBottom;
@@ -490,6 +510,7 @@ public class MainActivity extends Activity {
         applyPhotoFit(image);
         applyPhotoFit(nextImage);
         applyPhotoFit(undoImage);
+        for (CardView tile : new CardView[]{card, nextCard, undoPreview}) if (tile != null) tile.style(insetDeck);
         headerFrost.setComplete(insetDeck);
         footerFrost.setComplete(insetDeck);
         updateFitControl();
@@ -556,12 +577,13 @@ public class MainActivity extends Activity {
         renderCount(statsLater, later.size());
         String review = "复核待清理 " + marked.size() + " 张";
         if (trashedCount > 0) review += "，本次已移入回收站 " + trashedCount + " 张";
-        statsReview.setContentDescription(review);
-        statsKeep.setContentDescription("保留当前照片，已保留 " + kept.size() + " 张");
-        statsLater.setContentDescription("稍后整理当前照片，已有 " + later.size() + " 张");
+        if (statsReview != null) statsReview.setContentDescription(review);
+        if (statsKeep != null) statsKeep.setContentDescription("保留当前照片，已保留 " + kept.size() + " 张");
+        if (statsLater != null) statsLater.setContentDescription("稍后整理当前照片，已有 " + later.size() + " 张");
     }
 
     private void renderCount(View stat, int value) {
+        if (stat == null) return;
         TextView text = (TextView) stat.getTag();
         String change = String.valueOf(value);
         if (change.contentEquals(text.getText())) return;
@@ -578,11 +600,20 @@ public class MainActivity extends Activity {
         ScrollView sc = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setPadding(dp(2), dp(2), dp(2), dp(8));
         sc.addView(box);
+        TextView status = label("划图清理  ·  " + versionName(), 18, "#F5FCFF");
+        status.setTypeface(Typeface.DEFAULT_BOLD);
+        status.setPadding(dp(6), dp(4), dp(6), dp(6));
+        box.addView(status);
+        TextView privacy = settingLine("只在本机整理  /  " + (accessMode == 1 ? "部分相册"
+                : accessMode == 2 ? "全部照片" : "尚未授权"));
+        privacy.setPadding(dp(6), dp(2), dp(6), dp(12));
+        box.addView(privacy);
+        LinearLayout gestureSection = settingSection(box, "01  划动与反馈", "反馈只在操作生效时触发，音效遵循设备静音。");
 
         final TextView sensVal = settingLabel("滑动灵敏度  " + sens + "%");
-        box.addView(sensVal);
+        gestureSection.addView(sensVal);
         SeekBar sb = new SeekBar(this);
         sb.setMax(90);
         sb.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFC5F6E9));
@@ -599,12 +630,12 @@ public class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar seekBar) { }
             @Override public void onStopTrackingTouch(SeekBar seekBar) { }
         });
-        box.addView(sb);
+        gestureSection.addView(sb);
         TextView tip = new TextView(this);
         tip.setText("灵敏度越高，触发操作需要滑动的距离越短。");
         tip.setTextSize(11);
         tip.setTextColor(Color.parseColor("#8E8E9C"));
-        box.addView(tip);
+        gestureSection.addView(tip);
 
         TextView reset = settingLine("恢复默认灵敏度（60%）");
         reset.setTextColor(Color.parseColor("#FFD166"));
@@ -615,11 +646,28 @@ public class MainActivity extends Activity {
             sensVal.setText("滑动灵敏度  60%");
             Toast.makeText(this, "已恢复默认手感", Toast.LENGTH_SHORT).show();
         });
-        box.addView(reset);
+        gestureSection.addView(reset);
 
-        box.addView(settingLabel("界面"));
-        box.addView(makeAction("自定义工具栏", "#FFFFFF", this::openLayoutEditor));
-        box.addView(makeAction("切换留边 / 铺满布局", "#FFFFFF", () -> {
+        TextView vibration = makeAction(hapticsEnabled ? "震动  ·  开启" : "震动  ·  关闭", "#FFFFFF", () -> {});
+        vibration.setOnClickListener(v -> {
+            hapticsEnabled = !hapticsEnabled;
+            prefs.edit().putBoolean("swipe_haptics", hapticsEnabled).apply();
+            vibration.setText(hapticsEnabled ? "震动  ·  开启" : "震动  ·  关闭");
+            feedback.emit(v, hapticsEnabled, false, DeckMotion.Direction.DOWN);
+        });
+        gestureSection.addView(vibration);
+        TextView audio = makeAction(soundsEnabled ? "音效  ·  开启" : "音效  ·  关闭", "#FFFFFF", () -> {});
+        audio.setOnClickListener(v -> {
+            soundsEnabled = !soundsEnabled;
+            prefs.edit().putBoolean("swipe_sounds", soundsEnabled).apply();
+            audio.setText(soundsEnabled ? "音效  ·  开启" : "音效  ·  关闭");
+            feedback.emit(v, false, soundsEnabled, DeckMotion.Direction.DOWN);
+        });
+        gestureSection.addView(audio);
+        LinearLayout appearance = settingSection(box, "02  布局与外观",
+                "当前为" + (insetDeck ? "圆角留边" : "全屏画布") + "；工具和三项统计都可以换位置。");
+        appearance.addView(makeAction("自定义工具栏", "#FFFFFF", this::openLayoutEditor));
+        appearance.addView(makeAction("切换留边 / 铺满布局", "#FFFFFF", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             togglePhotoFit();
         }));
@@ -631,26 +679,26 @@ public class MainActivity extends Activity {
             hintOption.setText(hints[hintStyle]);
             hideHints();
         });
-        box.addView(hintOption);
-        box.addView(settingLabel("照片整理"));
-        box.addView(makeAction("打开照片筛选", "#FFFFFF", () -> {
+        appearance.addView(hintOption);
+        LinearLayout albums = settingSection(box, "03  相册与牌堆", "刷新只整理记录，不会改动原图。");
+        albums.addView(makeAction("打开照片筛选", "#FFFFFF", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             openFilter();
         }));
-        box.addView(makeAction("打开四堆总览", "#C6F3EE", () -> {
+        albums.addView(makeAction("打开四堆总览", "#C6F3EE", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             openOverview();
         }));
-        box.addView(settingLabel("照片访问"));
-        box.addView(settingLine("离线整理。照片与整理记录不会上传。"));
+        albums.addView(settingLabel("照片访问"));
+        albums.addView(settingLine("离线整理。照片与整理记录不会上传。"));
         if (Build.VERSION.SDK_INT >= 34 && accessMode == 1) {
-            box.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
+            albums.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
         }
         if (accessMode != 0) box.addView(makeAction("刷新相册 · 清空稍后", "#BFD2FF", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             loadImages(true);
         }));
-        box.addView(settingLabel("保留记录"));
+        albums.addView(settingLabel("保留记录"));
         TextView keepSwitch = GlassSheet.button(this, "", true, () -> {});
         Runnable renderKeep = () -> {
             keepSwitch.setText(keepHide ? "✓  保留后不再出现" : "○  保留后仍可出现");
@@ -663,10 +711,10 @@ public class MainActivity extends Activity {
             if (photoAccess() != 0) applyFilter();
         });
         renderKeep.run();
-        box.addView(keepSwitch);
+        albums.addView(keepSwitch);
         TextView hiddenSummary = settingLine("设为不再出现：" + keptHidden.size() + " 张");
-        box.addView(hiddenSummary);
-        box.addView(makeAction("清空保留记录", "#BFD2FF", () -> {
+        albums.addView(hiddenSummary);
+        albums.addView(makeAction("清空保留记录", "#BFD2FF", () -> {
             kept.clear();
             keptHidden.clear();
             prefs.edit().remove("kept_hidden").apply();
@@ -676,13 +724,13 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "保留堆已归零，原图没改动", Toast.LENGTH_SHORT).show();
         }));
 
-        box.addView(settingLabel("帮助"));
-        box.addView(makeAction("重新观看分步教程", "#C6E8FB", () -> {
+        LinearLayout support = settingSection(box, "04  帮助与项目", "练习只用示例牌，不访问相册。");
+        support.addView(makeAction("重新观看分步教程", "#C6E8FB", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             openTutorial();
         }));
-        box.addView(settingLabel("关于"));
-        box.addView(settingLine("版本  v" + versionName()));
+        support.addView(settingLabel("关于"));
+        support.addView(settingLine("版本  v" + versionName()));
         final TextView repo = settingLine("项目地址  github.com/changzheng7001/SwipeClean");
         repo.setTextColor(Color.parseColor("#BFD2FF"));
         repo.setOnClickListener(v -> {
@@ -691,13 +739,30 @@ public class MainActivity extends Activity {
                         Uri.parse("https://github.com/changzheng7001/SwipeClean")));
             } catch (Exception ignored) { }
         });
-        box.addView(repo);
+        support.addView(repo);
 
         GlassSheet sheet = new GlassSheet(this, "设置", sc);
         settingsDialog = sheet;
         sheet.setOnDismissListener(d -> settingsDialog = null);
         sheet.action("完成", true, sheet::dismiss);
         sheet.show();
+    }
+
+    private LinearLayout settingSection(LinearLayout host, String title, String subtitle) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(13), dp(12), dp(13), dp(9));
+        card.setBackground(glass(20, false));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(10);
+        host.addView(card, lp);
+        TextView head = label(title, 15, "#F7FDFF");
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(head);
+        TextView sub = settingLine(subtitle);
+        sub.setPadding(0, dp(4), 0, dp(8));
+        card.addView(sub);
+        return card;
     }
 
     private TextView settingLabel(String t) {
@@ -744,17 +809,22 @@ public class MainActivity extends Activity {
     /** 上滑/下滑时浮现的圆形图标 + 文字 */
     private LinearLayout makeHint(int iconRes, String label, String color, int gravity, int margin) {
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(10), dp(7), dp(10), dp(7));
-        box.setBackground(glass(22, true));
+        box.setPadding(dp(6), dp(6), dp(6), dp(6));
         box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         ImageView iv = new ImageView(this);
         iv.setImageResource(iconRes);
-        iv.setColorFilter(Color.parseColor(color));
-        box.addView(iv, new LinearLayout.LayoutParams(dp(16), dp(16)));
-        TextView tv = label(label, 11, color);
-        tv.setPadding(dp(5), 0, 0, 0);
+        iv.setColorFilter(Color.WHITE);
+        int tint = Color.parseColor(color);
+        iv.setBackground(surface(String.format(java.util.Locale.ROOT, "#DC%06X",
+                ((tint & 0xFEFEFE) >> 1) & 0xFFFFFF), "#E0FFFFFF", 35));
+        iv.setPadding(dp(15), dp(15), dp(15), dp(15));
+        box.addView(iv, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        TextView tv = label(label, 12, "#FFFFFF");
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(8), dp(2), dp(8), dp(2));
+        tv.setBackground(glass(12, true));
         box.addView(tv);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
@@ -833,7 +903,6 @@ public class MainActivity extends Activity {
         resetDeck();
         cache.evictAll();
         cardHost.setVisibility(View.INVISIBLE);
-        controls.setEnabled(false);
         showLibraryState("正在读取相册", "只读取此设备上的照片", null, null);
         MediaRepository repository = new MediaRepository(getContentResolver());
         pool_exec.execute(() -> {
@@ -864,7 +933,6 @@ public class MainActivity extends Activity {
                     }
                     loading.setVisibility(View.GONE);
                     cardHost.setVisibility(View.VISIBLE);
-                    controls.setEnabled(true);
                     if (focusedLater != null && clearLater) finishFocusedLater(false);
                     else if (replaying) replayLater(); else applyFilter();
                     if (clearLater) Toast.makeText(this,
@@ -1277,6 +1345,8 @@ public class MainActivity extends Activity {
     }
 
     private void resetDeck() {
+        entryTint = null;
+        hideCue();
         clearFrost();
         dragging = false;
         pointerId = -1;
@@ -1301,6 +1371,7 @@ public class MainActivity extends Activity {
 
     private CardView createCard(Item item, boolean isPreview) {
         CardView view = new CardView(this);
+        view.style(insetDeck);
         ImageView photo = new ImageView(this);
         photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         photo.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
@@ -1329,6 +1400,7 @@ public class MainActivity extends Activity {
                 return;
             }
             entrySide = DeckMotion.Direction.NONE;
+            entryTint = null;
             awaitingEntry = false;
             card = nextCard = null;
             image = nextImage = null;
@@ -1406,8 +1478,13 @@ public class MainActivity extends Activity {
 
     private void finishEntry(CardView active) {
         awaitingEntry = false;
+        if (entryTint != null) {
+            colorCue(entryTint, .76f);
+            entryTint = null;
+            if (hintStyle != 2) edgeCue.animate().alpha(0f).setDuration(ENTRY_MS + 65L).start();
+        }
         active.animate().translationX(0f).translationY(0f).rotation(0f).alpha(1f)
-                .setDuration(265L).setInterpolator(DeckMotion::softSettle)
+                .setDuration(ENTRY_MS).setInterpolator(DeckMotion::softSettle)
                 .withEndAction(() -> { if (card == active && !dragging) setFrostAtRest(true); }).start();
     }
 
@@ -1675,25 +1752,57 @@ public class MainActivity extends Activity {
     }
 
     private void showHint(DeckMotion.Direction direction, float amount) {
-        hideHints();
-        if (hintStyle == 2) return;
+        hideBadges();
+        if (hintStyle == 2) { hideCue(); return; }
         LinearLayout target;
         switch (direction) {
             case UP: target = trashHint; break;
             case DOWN: target = keepHint; break;
             case LEFT: target = laterHint; break;
-            case RIGHT: if (previousOrigin() == null) return; target = backHint; break;
-            default: return;
+            case RIGHT: if (previousOrigin() == null) { hideCue(); return; } target = backHint; break;
+            default: hideCue(); return;
         }
         target.getChildAt(1).setVisibility(hintStyle == 1 ? View.GONE : View.VISIBLE);
-        target.setAlpha(Math.min(1f, amount));
+        target.setAlpha(Math.min(1f, amount * 1.20f));
+        colorCue(direction == DeckMotion.Direction.RIGHT ? previousOrigin() : direction, Math.min(.85f, amount));
     }
 
-    private void hideHints() {
+    private void colorCue(DeckMotion.Direction side, float alpha) {
+        if (edgeCue == null || side == null || hintStyle == 2) return;
+        edgeCue.animate().cancel();
+        if (cueSide != side) {
+            cueSide = side;
+            GradientDrawable.Orientation axis;
+            int color;
+            switch (side) {
+                case UP: axis = GradientDrawable.Orientation.TOP_BOTTOM; color = 0xD8F65E79; break;
+                case DOWN: axis = GradientDrawable.Orientation.BOTTOM_TOP; color = 0xD453DAA6; break;
+                case LEFT: axis = GradientDrawable.Orientation.LEFT_RIGHT; color = 0xD867B5ED; break;
+                default: axis = GradientDrawable.Orientation.RIGHT_LEFT; color = 0xC88DABFF;
+            }
+            edgeCue.setBackground(new GradientDrawable(axis,
+                    new int[]{color, (color & 0x00FFFFFF) | 0x1B000000, Color.TRANSPARENT}));
+        }
+        edgeCue.setAlpha(alpha);
+    }
+
+    private void hideCue() {
+        if (edgeCue != null) {
+            edgeCue.animate().cancel();
+            edgeCue.setAlpha(0f);
+        }
+    }
+
+    private void hideBadges() {
         trashHint.setAlpha(0f);
         keepHint.setAlpha(0f);
         laterHint.setAlpha(0f);
         backHint.setAlpha(0f);
+    }
+
+    private void hideHints() {
+        hideBadges();
+        hideCue();
     }
 
     private void animateDiscard(CardView old, DeckMotion.Direction direction) {
@@ -1755,6 +1864,7 @@ public class MainActivity extends Activity {
         pileOrigins.put(item.key, direction);
         if (kept.contains(item)) priorKept.add(item.key); else priorKept.remove(item.key);
         setKept(item, direction == DeckMotion.Direction.DOWN);
+        feedback.emit(cardHost, hapticsEnabled, soundsEnabled, direction);
         if (direction == DeckMotion.Direction.UP) setDecision(item, ReviewState.Decision.MARKED);
         else if (direction == DeckMotion.Direction.LEFT) setDecision(item, ReviewState.Decision.LATER);
         else setDecision(item, null);
@@ -1770,6 +1880,7 @@ public class MainActivity extends Activity {
         image = null;
         index++;
         entrySide = DeckMotion.Direction.RIGHT;
+        entryTint = direction;
         showNext();
     }
 
@@ -1784,6 +1895,7 @@ public class MainActivity extends Activity {
             return;
         }
         Item item = queue.get(--index);
+        feedback.emit(cardHost, hapticsEnabled, soundsEnabled, DeckMotion.Direction.RIGHT);
         setKept(item, priorKept.remove(item.key));
         pileOrigins.remove(item.key);
         ReviewState.Decision prior = priorDecisions.remove(item.key);
@@ -1809,6 +1921,7 @@ public class MainActivity extends Activity {
             resetDeck();
             entrySide = origin;
         }
+        entryTint = origin;
         showNext();
     }
 
@@ -2150,7 +2263,7 @@ public class MainActivity extends Activity {
         closeOverview();
         scene.setVisibility(View.INVISIBLE);
         tutorial = new Tutorial(this, () -> {
-            prefs.edit().putBoolean("tutorial_v2_done", true).apply();
+            prefs.edit().putBoolean("tutorial_v3_done", true).apply();
             if (tutorial != null) boardHost.removeView(tutorial);
             tutorial = null;
             scene.setVisibility(View.VISIBLE);
@@ -2177,20 +2290,36 @@ public class MainActivity extends Activity {
 
     static class CardView extends FrameLayout {
         final Glass.Rim rim;
+        private final float density;
+        private final GradientDrawable frame = new GradientDrawable();
+        private final GradientDrawable border = new GradientDrawable();
 
         CardView(Activity a) {
             super(a);
-            GradientDrawable g = new GradientDrawable();
-            g.setColor(Color.TRANSPARENT);
-            g.setCornerRadius(0f);
-            setBackground(g);
-            // Keep photos true to color: the glass tint belongs to negative space, not the photo.
-            rim = new Glass.Rim(a.getResources().getDisplayMetrics().density, 30);
-            setForeground(rim);
+            density = a.getResources().getDisplayMetrics().density;
+            rim = new Glass.Rim(density, 30);
+            setBackground(frame);
+            border.setColor(Color.TRANSPARENT);
+            setForeground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{border, rim}));
             rim.setAlpha(0);
-            setElevation(5 * a.getResources().getDisplayMetrics().density);
-            setCameraDistance(16000 * a.getResources().getDisplayMetrics().density);
+            setCameraDistance(16000 * density);
             setClipToOutline(true);
+        }
+
+        void style(boolean inset) {
+            float radius = PhotoPresentation.frameRadius(inset) * density;
+            frame.setCornerRadius(radius);
+            frame.setColor(inset ? 0xFF191A22 : 0x00000000);
+            border.setCornerRadius(radius);
+            border.setStroke(inset ? Math.max(1, Math.round(density)) : 0, 0x45FFFFFF);
+            setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline target) {
+                    target.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                }
+            });
+            setClipToOutline(inset);
+            setElevation(inset ? 26 * density : 0);
+            invalidateOutline();
         }
     }
 }

@@ -33,7 +33,10 @@ final class DeckAndCalendarTest {
         check(DeckMotion.softSettle(.86f) > 1f && DeckMotion.softSettle(.86f) < 1.05f,
                 "small bounded overshoot");
 
-        check(PhotoPresentation.shouldFill(false, 1080, 2400, 1080, 2340), "phone portraits bleed to edges");
+        check(PhotoPresentation.shouldFill(false, 1080, 2400, 1080, 2400), "same-aspect portraits reach all edges without cropping");
+        check(!PhotoPresentation.shouldFill(false, 1080, 2400, 1080, 2340), "near-aspect portrait edges are preserved");
+        check(PhotoPresentation.frameRadius(true) == 30 && PhotoPresentation.frameRadius(false) == 0,
+                "legacy inset radius, no corner cut in full mode");
         check(!PhotoPresentation.shouldFill(false, 1080, 2400, 1200, 1200), "square photo stays complete");
         check(!PhotoPresentation.shouldFill(false, 1080, 2400, 1600, 900), "landscape photo stays complete");
         check(!PhotoPresentation.shouldFill(true, 1080, 2400, 1080, 2400), "explicit complete mode always wins");
@@ -73,7 +76,8 @@ final class DeckAndCalendarTest {
                 "zoom has bounded extent");
         check(DeckMotion.undoPull(40, 0, 300, 10) > 0f, "undo previews before commit");
         check(DeckMotion.undoPull(40, 100, 300, 10) == 0f, "vertical motion doesn't preview undo");
-        check(DeckMotion.undoPull(145, 0, 300, 10) == 1f, "right pull can reach destination");
+        check(DeckMotion.undoPull(200, 0, 300, 10) == 1f, "right pull can reach destination");
+        check(DeckMotion.undoPull(55, 0, 300, 10) < .30f, "early drag doesn't race to center");
         check(DeckMotion.undoPull(-60, 0, 300, 10) == 0f, "left motion doesn't preview undo");
 
         ChromeLayout layout = new ChromeLayout(null);
@@ -82,13 +86,20 @@ final class DeckAndCalendarTest {
         layout.move("undo", ChromeLayout.BOTTOM, null);
         layout.move("review", ChromeLayout.BOTTOM, "undo");
         layout.move("board", ChromeLayout.BOTTOM, "review");
-        check(layout.row(ChromeLayout.BOTTOM).equals(Arrays.asList("board", "review", "undo")), "drag and reorder bottom tools");
+        check(layout.row(ChromeLayout.BOTTOM).equals(Arrays.asList("trash_stat", "keep_stat", "later_stat", "board", "review", "undo")), "drag and reorder bottom tools");
         check(new ChromeLayout(layout.save()).save().equals(layout.save()), "layout round trip");
         layout.move("settings", ChromeLayout.HIDDEN, null);
         check(layout.zone("settings") == ChromeLayout.TOP, "settings cannot become inaccessible");
         ChromeLayout bad = new ChromeLayout("undo,unknown:undo,review:settings,board");
         check(bad.row(ChromeLayout.TOP).equals(Arrays.asList("undo", "settings")), "normalizes unknown and duplicate tools");
-        check(bad.row(ChromeLayout.BOTTOM).equals(Arrays.asList("review")), "keeps valid optional tool");
+        check(bad.row(ChromeLayout.BOTTOM).equals(Arrays.asList("review", "trash_stat", "keep_stat", "later_stat")),
+                "old layouts get the movable stats without overwriting existing tools");
+        layout.move(ChromeLayout.TRASH_STAT, ChromeLayout.TOP, ChromeLayout.SETTINGS);
+        layout.move(ChromeLayout.LATER_STAT, ChromeLayout.HIDDEN, null);
+        check(layout.zone(ChromeLayout.TRASH_STAT) == ChromeLayout.TOP
+                && layout.zone(ChromeLayout.LATER_STAT) == ChromeLayout.HIDDEN, "stats can move independently");
+        check(new ChromeLayout(layout.save()).zone(ChromeLayout.LATER_STAT) == ChromeLayout.HIDDEN,
+                "hidden stats stay hidden after restart");
 
         java.util.Map<String, Integer> live = new java.util.HashMap<>();
         live.put("seen", 10); live.put("current", 20); live.put("next", 30); live.put("new", 40);
@@ -104,6 +115,11 @@ final class DeckAndCalendarTest {
         check(BoardGeometry.hit(137, 54) == BoardGeometry.INCOMING, "right pile label routes to incoming");
         check(BoardGeometry.hit(0, -145) == BoardGeometry.TRASH, "top pile routes to trash");
         check(BoardGeometry.hit(0, 145) == BoardGeometry.KEEP, "bottom pile routes to keep");
+        short[] keep = SwipePulse.make(DeckMotion.Direction.DOWN);
+        short[] undo = SwipePulse.make(DeckMotion.Direction.RIGHT);
+        check(keep.length == undo.length && keep.length < SwipePulse.RATE / 10, "brief effects under 100ms");
+        check(keep[0] == 0 && Math.abs(keep[keep.length - 1]) < 5, "wave starts and ends without an abrupt jump");
+        check(!Arrays.equals(keep, undo), "keep and undo have distinct sounds");
         System.out.println("Deck/Calendar: " + checked + " checks passed.");
     }
 

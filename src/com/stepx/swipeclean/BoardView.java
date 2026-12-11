@@ -31,6 +31,8 @@ final class BoardView extends View {
     private final boolean demo;
     private final Runnable exit;
     private java.util.function.IntConsumer stackTap;
+    private Runnable practicePinch;
+    private float practiceStart;
     private float zoom = .95f;
     private float panX, panY;
     private ValueAnimator demoAnimation;
@@ -75,11 +77,17 @@ final class BoardView extends View {
         scale = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector ignored) {
                 if (demoAnimation != null) demoAnimation.cancel();
+                practiceStart = zoom;
                 return true;
             }
             @Override public boolean onScale(ScaleGestureDetector detector) {
                 float before = zoom;
                 zoom = BoardGeometry.clampZoom(zoom * detector.getScaleFactor());
+                if (practicePinch != null && zoom < practiceStart * .87f) {
+                    Runnable done = practicePinch;
+                    practicePinch = null;
+                    done.run();
+                }
                 float ratio = zoom / before;
                 float dx = detector.getFocusX() - getWidth() / 2f - panX;
                 float dy = detector.getFocusY() - getHeight() / 2f - panY;
@@ -99,6 +107,8 @@ final class BoardView extends View {
                 BoardGeometry.pixelToWorld(e.getX(), getWidth() / 2f + panX, factor),
                 BoardGeometry.pixelToWorld(e.getY(), getHeight() / 2f + panY, factor));
     }
+
+    void setPracticePinch(Runnable done) { practicePinch = done; }
 
     void setStackAction(java.util.function.IntConsumer action) { stackTap = action; }
 

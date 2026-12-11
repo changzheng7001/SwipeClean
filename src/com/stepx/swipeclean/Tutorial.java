@@ -15,17 +15,19 @@ import android.widget.TextView;
 /** A custom in-app glass onboarding surface, not an Android dialog. Uses demo cards only. */
 final class Tutorial extends FrameLayout {
     private static final String[][] STEPS = {
-        {"01 / 右侧递牌", "先看中间这一张", "右侧待递入的照片，由新到旧一张张递到中间。", "▱   ←   ▱ ▱"},
-        {"02 / 分到三堆", "左稍后，上清理，下保留", "向左放进稍后，向上标为待清理，向下保留。右划撤回，上一张会从它所在的堆滑回来。", "↑\n←   ▱   →\n↓"},
-        {"03 / 透明总览", "捏合，把整块板缩小", "双指向内捏合，四堆和中间这张会一起出现。拖动面板，点一堆可进入对应页面，双击空白回到划卡。下方可以先用示例牌试一遍。", ""},
-        {"04 / 稍后重看", "从堆底按原顺序递回", "右堆递完，点「从堆底再看」。稍后照片仍从新到旧。设置中刷新会清空稍后堆，不会改原图。", "▱ ▱   ↻   ▱"},
-        {"05 / 日历筛选", "一划选中多天", "在筛选开启「多选」。从未选日期起滑可连选，从已选日期起滑可连取消。", "⊞   ↔   ⊞"},
-        {"06 / 先核对再清理", "标记不是删除", "点「复核待清理」可放大查看或取消标记。只有在系统界面确认后，才会移到系统回收站。", "✓"}
+        {"01 / 右侧递牌", "从右边递一张", "点一下右侧的示例照片，把它递到中间。"},
+        {"02 / 左划稍后", "先放一边", "把这张示例牌向左划，放到稍后堆。"},
+        {"03 / 下划保留", "这张想留下", "把照片往下划。只记录保留，不改原图。"},
+        {"04 / 上划标记", "先放进待清理", "把照片往上划，待会核对。标记不等于删除。"},
+        {"05 / 右划撤回", "从原堆取回来", "往右拖当前卡，看看刚才标记的那张怎样从上方滑回来。"},
+        {"06 / 捏合总览", "看看透明面板", "双指向内捏合示例面板，可看到四个方向。正式使用时，点堆叠可进入，双击空白返回。"},
+        {"07 / 日历多选", "滑过不止一个日期", "按住一个示例日期，滑过另一个日期再松手。"},
+        {"08 / 清理前复核", "确认之前先看一眼", "点示例照片完成复核练习。这里不读取或删除你的照片。"}
     };
-
+    private final boolean[] passed = new boolean[STEPS.length];
     private final Activity activity;
     private final Runnable finished;
-    private final TextView tag, heading, detail, previous, next;
+    private final TextView tag, heading, detail, previous, next, status;
     private final FrameLayout example;
     private final ScrollView scroll;
     private final LinearLayout glass;
@@ -70,6 +72,10 @@ final class Tutorial extends FrameLayout {
         body.addView(heading);
         body.addView(detail);
         body.addView(example, new LinearLayout.LayoutParams(-1, -2));
+        status = text("", 13, 0xFFC8FFEA);
+        status.setPadding(0, dp(8), 0, dp(4));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(status);
         scroll.addView(body);
         glass.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -78,6 +84,7 @@ final class Tutorial extends FrameLayout {
             if (step > 0) { step--; render(); }
         });
         next = button("下一步", () -> {
+            if (!passed[step]) return;
             if (step + 1 == STEPS.length) finished.run();
             else { step++; render(); }
         });
@@ -107,25 +114,44 @@ final class Tutorial extends FrameLayout {
         detail.setText(STEPS[step][2]);
         previous.setEnabled(step != 0);
         previous.setAlpha(step == 0 ? .45f : 1f);
-        next.setText(step + 1 == STEPS.length ? "开始划卡" : "下一步");
+        displayGate();
         example.removeAllViews();
-        if (step == 2) {
-            LinearLayout demo = new LinearLayout(activity);
-            demo.setOrientation(LinearLayout.VERTICAL);
+        final int current = step;
+        LinearLayout demo = new LinearLayout(activity);
+        demo.setOrientation(LinearLayout.VERTICAL);
+        if (step == 5) {
             BoardView board = new BoardView(activity, true, null);
-            int height = Math.max(dp(180), Math.min(dp(330), getResources().getDisplayMetrics().heightPixels / 2));
-            demo.addView(board, new LinearLayout.LayoutParams(-1, height));
-            demo.addView(button("播放捏合演示", board::playDemo));
-            example.addView(demo);
-            board.post(board::playDemo);
+            board.setPracticePinch(() -> complete(current));
+            demo.addView(board, new LinearLayout.LayoutParams(-1, dp(240)));
+            demo.addView(button("用按钮练习捏合", () -> {
+                board.playDemo();
+                board.postDelayed(() -> complete(current), 850L);
+            }));
         } else {
-            TextView illustration = text(STEPS[step][3], 31, 0xFFC5F9E9);
-            illustration.setGravity(Gravity.CENTER);
-            illustration.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            illustration.setBackground(Glass.panel(getResources().getDisplayMetrics().density, 22, false));
-            example.addView(illustration, new LayoutParams(-1, dp(158)));
+            int mode = current == 0 ? PracticeCard.RECEIVE : current == 4 ? PracticeCard.UNDO
+                    : current == 6 ? PracticeCard.CALENDAR : current == 7 ? PracticeCard.REVIEW : PracticeCard.SWIPE;
+            DeckMotion.Direction direction = current == 1 ? DeckMotion.Direction.LEFT
+                    : current == 2 ? DeckMotion.Direction.DOWN : current == 3 ? DeckMotion.Direction.UP
+                    : current == 4 ? DeckMotion.Direction.RIGHT : DeckMotion.Direction.NONE;
+            PracticeCard card = new PracticeCard(activity, mode, direction, () -> complete(current),
+                    value -> { if (step == current) status.setText(value); });
+            demo.addView(card, new LinearLayout.LayoutParams(-1, dp(190)));
+            demo.addView(button("用按钮练习这一步", card::practice));
         }
+        example.addView(demo);
         scroll.scrollTo(0, 0);
+    }
+
+    private void complete(int completed) {
+        passed[completed] = true;
+        if (step == completed) displayGate();
+    }
+
+    private void displayGate() {
+        next.setEnabled(passed[step]);
+        next.setAlpha(passed[step] ? 1f : .46f);
+        next.setText(step + 1 == STEPS.length ? "开始划卡" : "下一步");
+        status.setText(passed[step] ? "✓  练习完成，可以继续。" : "先完成上方练习，再点下一步。");
     }
 
     private TextView button(String title, Runnable action) {
