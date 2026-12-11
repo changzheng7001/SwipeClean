@@ -70,9 +70,9 @@ public class MainActivity extends Activity {
 
     private CardView nextCard;
     private ImageView nextImage;
-    private CardView prevCard;
-    private ImageView prevImage;
-    private TextView counter, filterTitle, reviewButton;
+    private TextView counter, filterTitle, reviewButton, markedCount, savedCount, laterCount;
+    private int trashedCount;
+    private final java.util.Map<String, ReviewState.Decision> priorDecisions = new java.util.HashMap<>();
     private LinearLayout controls;
     private android.widget.ProgressBar progress;
     private ReviewState reviewState;
@@ -89,22 +89,18 @@ public class MainActivity extends Activity {
     private int sens = 60;
     private java.util.Set<String> keptHidden = new java.util.HashSet<>();   // 保留过、以后不再出现的图
     private boolean keepHide = true;     // 开关：保留后是否不再出现              // 灵敏度 10~100，越大越省力
-    private static final int DIR_NONE = 0, DIR_RIGHT = 1, DIR_BOTTOM = 2, DIR_TOP = 3, DIR_LEFT = 4;
 
     private final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>((int) Math.max(4_194_304L, Math.min(32_000_000L, Runtime.getRuntime().maxMemory() / 8))) {
         @Override protected int sizeOf(String k, Bitmap b) { return b.getAllocationByteCount(); }
     };
     private final ExecutorService pool_exec = Executors.newSingleThreadExecutor();
     private final ExecutorService previewExecutor = Executors.newFixedThreadPool(2);
-    private String currentUriStr;
-    private int enterDir = DIR_NONE;   // 下一张卡的入场方向
-    private View flyingOld = null;      // 正在滑出的旧卡，留在原位不搬容器
-    private boolean pendingEnter = false;   // 图片还没就绪，等贴好图再播入场动画
-
-    private float downY, downX, curY, curX;
-    private android.view.VelocityTracker velocityTracker;
-    private float releaseVx, releaseVy;
+    private boolean enterFromRight;
+    private DeckMotion motion;
     private boolean dragging;
+    private float downY, downX;
+    private int pointerId = -1;
+    private View outgoing;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -127,6 +123,11 @@ public class MainActivity extends Activity {
             if (pending != null) pendingTrash = pending;
         }
         buildUi();
+        if (b == null && !prefs.getBoolean("tutorial_v1_done", false)) {
+            getWindow().getDecorView().post(() -> {
+                if (!isFinishing() && !isDestroyed()) openTutorial();
+            });
+        }
     }
 
     @Override
@@ -145,8 +146,7 @@ public class MainActivity extends Activity {
                 marked.clear();
                 later.clear();
                 kept.clear();
-                cardHost.removeAllViews();
-                card = null;
+                resetDeck();
                 filterTitle.setText("未授权相册");
                 updateSessionUi();
                 showLibraryState("从相册开始", "允许访问照片后，即可离线整理。上滑只做标记，不会删除原图。", "授权访问", this::askPermission);
@@ -162,10 +162,6 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (velocityTracker != null) {
-            velocityTracker.recycle();
-            velocityTracker = null;
-        }
         pool_exec.shutdownNow();
         previewExecutor.shutdownNow();
         cache.evictAll();
@@ -174,7 +170,7 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#10141D"));
+        root.setBackgroundColor(Color.TRANSPARENT);
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
@@ -187,14 +183,15 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         topBar = top;
         top.setOrientation(LinearLayout.VERTICAL);
-        top.setPadding(dp(4), dp(3), dp(4), dp(4));
+        top.setPadding(dp(12), dp(3), dp(7), dp(7));
+        top.setBackground(glass(23, true));
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         tlp.setMargins(dp(14), dp(8), dp(14), 0);
         root.addView(top, tlp);
 
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView brand = label("划图清理", 23, "#F3F5FA");
+        TextView brand = label("划图清理", 19, "#F3F5FA");
         brand.setTypeface(Typeface.DEFAULT_BOLD);
         if (Build.VERSION.SDK_INT >= 28) brand.setAccessibilityHeading(true);
         titleRow.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
@@ -234,8 +231,11 @@ public class MainActivity extends Activity {
         loading = new LinearLayout(this);
         loading.setOrientation(LinearLayout.VERTICAL);
         loading.setGravity(Gravity.CENTER);
-        loading.setPadding(dp(22), dp(8), dp(22), dp(8));
-        root.addView(loading, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        loading.setPadding(dp(22), dp(14), dp(22), dp(14));
+        loading.setBackground(glass(22, true));
+        FrameLayout.LayoutParams statePanel = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        statePanel.setMargins(dp(24), 0, dp(24), 0);
+        root.addView(loading, statePanel);
 
         flyLayer = new FrameLayout(this);
         flyLayer.setClipChildren(false);
@@ -246,16 +246,16 @@ public class MainActivity extends Activity {
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setPadding(dp(6), dp(4), dp(6), dp(4));
-        controls.setBackground(surface("#171E2B", "#303B50", 20));
+        controls.setBackground(glass(23, true));
         LinearLayout actions = new LinearLayout(this);
-        addDeckAction(actions, "← 稍后", "#FFD68F", () -> commitLater(false));
-        addDeckAction(actions, "↓ 保留", "#A3E6CE", () -> commit(false));
-        addDeckAction(actions, "↑ 标记", "#FFACB4", () -> commit(true));
-        addDeckAction(actions, "→ 撤回", "#BFD2FF", this::undoLast);
+        laterCount = addDeckAction(actions, "← 稍后", "#FFDDB1", this::commitLater);
+        markedCount = addDeckAction(actions, "↑ 待清理", "#FFD0D9", () -> commit(true));
+        savedCount = addDeckAction(actions, "↓ 已保留", "#C1F9E5", () -> commit(false));
         controls.addView(actions);
-        reviewButton = makeAction("待清理", "#F3F5FA", this::openReview);
-        reviewButton.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        controls.addView(reviewButton);
+        LinearLayout secondary = new LinearLayout(this);
+        reviewButton = addDeckAction(secondary, "复核待清理", "#EFF7FF", this::openReview);
+        addDeckAction(secondary, "→ 撤回", "#D6E5FF", this::undoLast);
+        controls.addView(secondary);
         FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         footer.setMargins(dp(12), 0, dp(12), dp(8));
         root.addView(controls, footer);
@@ -264,6 +264,11 @@ public class MainActivity extends Activity {
         android.view.Window win = getWindow();
         win.setStatusBarColor(Color.TRANSPARENT);
         win.setNavigationBarColor(Color.TRANSPARENT);
+        win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        if (Build.VERSION.SDK_INT >= 29) {
+            win.setStatusBarContrastEnforced(false);
+            win.setNavigationBarContrastEnforced(false);
+        }
         win.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -305,23 +310,36 @@ public class MainActivity extends Activity {
         return g;
     }
 
-    private void addDeckAction(LinearLayout row, String title, String color, Runnable action) {
+    private android.graphics.drawable.Drawable glass(int radius, boolean legible) {
+        return Glass.panel(getResources().getDisplayMetrics().density, radius, legible);
+    }
+
+    private TextView addDeckAction(LinearLayout row, String title, String color, Runnable action) {
         TextView button = makeAction(title, color, action);
         button.setPadding(dp(2), 0, dp(2), 0);
         button.setMaxLines(2);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
         lp.setMargins(dp(2), 0, dp(2), 0);
         row.addView(button, lp);
+        return button;
     }
 
     private void updateSessionUi() {
         progress.setMax(Math.max(1, queue.size()));
         progress.setProgress(index);
         counter.setText(queue.isEmpty() ? "" : Math.min(index + 1, queue.size()) + " / " + queue.size());
-        reviewButton.setText("待清理" + (marked.isEmpty() ? "" : "  ·  " + marked.size() + " 张"));
+        markedCount.setText("↑ 待清理 " + marked.size());
+        savedCount.setText("↓ 已保留 " + kept.size());
+        laterCount.setText("← 稍后 " + later.size());
+        reviewButton.setText(trashedCount == 0 ? "复核待清理" : "复核 · 已移入 " + trashedCount);
+        markedCount.setContentDescription("标记当前照片，待清理 " + marked.size() + " 张");
+        savedCount.setContentDescription("保留当前照片，已保留 " + kept.size() + " 张");
+        laterCount.setContentDescription("稍后整理当前照片，共 " + later.size() + " 张");
     }
 
     /** 设置页：手感模式 / 灵敏度 / 关于 */
+    private AlertDialog settingsDialog;
+
     private void openSettings() {
         ScrollView sc = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
@@ -358,7 +376,7 @@ public class MainActivity extends Activity {
         });
         box.addView(sb);
         TextView tip = new TextView(this);
-        tip.setText("往右更省力、滑入更快；往左更稳、滑入更慢。默认 60% 就是原来的手感");
+        tip.setText("灵敏度越高，触发操作需要滑动的距离越短。");
         tip.setTextSize(11);
         tip.setTextColor(Color.parseColor("#8E8E9C"));
         box.addView(tip);
@@ -379,7 +397,10 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 34 && accessMode == 1) {
             box.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
         }
-        if (accessMode != 0) box.addView(makeAction("刷新相册", "#BFD2FF", this::loadImages));
+        if (accessMode != 0) box.addView(makeAction("刷新相册和稍后", "#BFD2FF", () -> {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            loadImages();
+        }));
         box.addView(settingLabel("保留记录"));
         android.widget.Switch keepSwitch = new android.widget.Switch(this);
         keepSwitch.setText("保留后不再出现");
@@ -402,6 +423,11 @@ public class MainActivity extends Activity {
         });
         box.addView(hid);
 
+        box.addView(settingLabel("帮助"));
+        box.addView(makeAction("重新观看分步教程", "#C6E8FB", () -> {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            openTutorial();
+        }));
         box.addView(settingLabel("关于"));
         box.addView(settingLine("版本  v" + versionName()));
         final TextView repo = settingLine("项目地址  github.com/changzheng7001/SwipeClean");
@@ -430,6 +456,8 @@ public class MainActivity extends Activity {
         box.addView(ok, olp);
 
         AlertDialog dlg = new AlertDialog.Builder(this).setView(sc).create();
+        settingsDialog = dlg;
+        dlg.setOnDismissListener(d -> settingsDialog = null);
         ok.setOnClickListener(v -> dlg.dismiss());
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -475,7 +503,7 @@ public class MainActivity extends Activity {
         t.setPadding(dp(9), dp(4), dp(9), dp(4));
         t.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x40FFFFFF),
-                surface("#202A3A", null, 13), null));
+                glass(16, false), null));
         t.setFocusable(true);
         t.setOnClickListener(v -> r.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -579,9 +607,10 @@ public class MainActivity extends Activity {
         if (loadingLibrary) return;
         loadingLibrary = true;
         final int request = ++loadGeneration;
-        cardHost.removeAllViews();
-        card = nextCard = prevCard = null;
-        image = nextImage = prevImage = null;
+        final boolean replaying = inLater;
+        java.util.Set<String> saved = new java.util.HashSet<>();
+        for (Item item : kept) saved.add(item.key);
+        resetDeck();
         cache.evictAll();
         cardHost.setVisibility(View.INVISIBLE);
         controls.setEnabled(false);
@@ -600,6 +629,7 @@ public class MainActivity extends Activity {
                     later.clear();
                     kept.clear();
                     for (Item it : photos) {
+                        if (saved.contains(it.key)) kept.add(it);
                         ReviewState.Decision decision = reviewState.get(it.key);
                         if (decision == ReviewState.Decision.MARKED) marked.add(it);
                         else if (decision == ReviewState.Decision.LATER) later.add(it);
@@ -607,7 +637,7 @@ public class MainActivity extends Activity {
                     loading.setVisibility(View.GONE);
                     cardHost.setVisibility(View.VISIBLE);
                     controls.setEnabled(true);
-                    applyFilter();
+                    if (replaying) replayLater(); else applyFilter();
                 });
             } catch (RuntimeException e) {
                 android.util.Log.w("SwipeClean", "Could not read MediaStore", e);
@@ -637,6 +667,8 @@ public class MainActivity extends Activity {
     private void applyFilter() {
         if (loadingLibrary) return;
         inLater = false;
+        resetDeck();
+        priorDecisions.clear();
         java.util.Set<String> days = new java.util.HashSet<>();
         for (int day : selDays) days.add(Integer.toString(day));
         prefs.edit().putBoolean("filter_shot", filterShot).putInt("filter_scope", filterScope)
@@ -677,6 +709,7 @@ public class MainActivity extends Activity {
         else base = "全部图片";
         filterLabel = filterShot ? base + " · 仅截图" : base;
         filterTitle.setText(filterLabel + (accessMode == 1 ? " · 部分相册" : ""));
+        enterFromRight = true;
         showNext();
     }
 
@@ -790,10 +823,6 @@ public class MainActivity extends Activity {
             weekHead.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
 
-        final LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        box.addView(grid);
-
         LinearLayout foot = new LinearLayout(this);
         foot.setOrientation(LinearLayout.HORIZONTAL);
         foot.setGravity(Gravity.CENTER);
@@ -832,6 +861,15 @@ public class MainActivity extends Activity {
         });
         foot.addView(multiBtn);
 
+        final String[] monthSummary = {""};
+        Runnable updateMulti = () -> {
+            boolean multi = scopeSel[0] == S_DAYS;
+            if (multi) summary.setText(monthSummary[0] + "\n滑过日期可连选；从已选日期起滑可连取消（已选 " + draftDays.size() + " 天）");
+            multiBtn.setText("整理 " + draftDays.size() + " 天");
+        };
+        final DateDragGrid grid = new DateDragGrid(this, draftDays, updateMulti);
+        box.addView(grid, box.indexOfChild(foot));
+
         render0[0] = new Runnable() {
             @Override public void run() {
                 for (int i = 0; i < 4; i++) styleChip(scopeChips[i], scopeVals[i] == scopeSel[0]);
@@ -859,11 +897,14 @@ public class MainActivity extends Activity {
                 String mode;
                 if (scopeSel[0] == S_DAY) mode = "点日期查看当天";
                 else if (scopeSel[0] == S_WEEK) mode = "点日期查看所在周";
-                else if (scopeSel[0] == S_MONTH) mode = "点日期查看所在月";
-                else mode = "点多天可自由组合，底部开始整理（已选 " + draftDays.size() + " 天）";
-                summary.setText("本月待整理 " + totalAll + " 张（截图 " + shotN + "），点击可选 " + totalPick + " 张\n" + mode);
-                multiBtn.setVisibility(scopeSel[0] == S_DAYS ? View.VISIBLE : View.GONE);
-                multiBtn.setText("开始整理 " + draftDays.size() + " 天");
+                else mode = "点日期查看所在月";
+                monthSummary[0] = "本月待整理 " + totalAll + " 张（截图 " + shotN + "），符合类型 " + totalPick + " 张";
+                boolean multi = scopeSel[0] == S_DAYS;
+                grid.setDragSelection(multi);
+                summary.setText(monthSummary[0] + "\n" + mode);
+                multiBtn.setVisibility(multi ? View.VISIBLE : View.GONE);
+                updateMulti.run();
+                final int peak = maxCount;
 
                 java.util.Calendar c = java.util.Calendar.getInstance();
                 c.set(year, month - 1, 1);
@@ -899,27 +940,27 @@ public class MainActivity extends Activity {
                         cn.setGravity(Gravity.CENTER);
                         cn.setTextSize(9);
                         if (cnt > 0) {
-                            boolean picked = scopeSel[0] == S_DAYS && draftDays.contains(year * 10000 + month * 100 + dayNo);
-                            cn.setText(cnt + "");
-                            cn.setTextColor(picked ? Color.WHITE : Color.parseColor("#D9E4FF"));
-                            GradientDrawable g = new GradientDrawable();
-                            if (picked) {
-                                g.setColor(Color.parseColor("#F2A23C"));
-                                g.setStroke(dp(2), Color.WHITE);
-                            } else {
-                                int a = 45 + (int) (175f * cnt / maxCount);
-                                g.setColor(Color.argb(Math.min(235, a), 58, 123, 213));
-                            }
-                            g.setCornerRadius(dp(9));
-                            cell.setBackground(g);
+                            int key = year * 10000 + month * 100 + dayNo;
+                            cn.setText(String.valueOf(cnt));
+                            Runnable paintCell = () -> {
+                                boolean picked = scopeSel[0] == S_DAYS && draftDays.contains(key);
+                                cn.setTextColor(picked ? 0xFF14212B : 0xFFD9E4FF);
+                                dn.setTextColor(picked ? 0xFF14212B : Color.WHITE);
+                                int alpha = 60 + (int) (120f * cnt / peak);
+                                cell.setBackground(picked ? surface("#BDF5E4", "#EEFFFA", 10)
+                                        : surface(String.format(java.util.Locale.ROOT, "#%02X4E698F", alpha), "#4DDEECFF", 10));
+                                cell.setSelected(picked);
+                                cell.setContentDescription(month + "月" + dayNo + "日，" + cnt + " 张"
+                                        + (picked ? "，已选中" : ""));
+                            };
+                            cell.setTag(new DateDragGrid.Cell(key, paintCell));
                             cell.setFocusable(true);
-                            cell.setContentDescription(month + "月" + dayNo + "日，" + cnt + " 张"
-                                    + (picked ? "，已选中" : ""));
+                            paintCell.run();
                             cell.setOnClickListener(v -> {
                                 if (scopeSel[0] == S_DAYS) {
-                                    int key = year * 10000 + month * 100 + dayNo;
                                     if (!draftDays.remove(key)) draftDays.add(key);
-                                    render0[0].run();
+                                    paintCell.run();
+                                    updateMulti.run();
                                     return;
                                 }
                                 filterScope = scopeSel[0];
@@ -1004,98 +1045,95 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    private void resetDeck() {
+        dragging = false;
+        pointerId = -1;
+        if (card != null) card.animate().cancel();
+        if (nextCard != null) nextCard.animate().cancel();
+        if (outgoing != null) {
+            View old = outgoing;
+            outgoing = null;
+            old.animate().withEndAction(null).cancel();
+        }
+        if (flyLayer != null) flyLayer.removeAllViews();
+        cardHost.removeAllViews();
+        card = nextCard = null;
+        image = nextImage = null;
+        imageError = null;
+        enterFromRight = false;
+    }
+
+    private CardView createCard(Item item, boolean isPreview) {
+        CardView view = new CardView(this);
+        ImageView photo = new ImageView(this);
+        photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        photo.setContentDescription(item.name + "，" + formatMeta(item));
+        view.addView(photo, new FrameLayout.LayoutParams(-1, -1));
+        view.setImportantForAccessibility(isPreview ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        view.setTag(item.key);
+        return view;
+    }
+
+    private float deckWidth() {
+        return Math.max(dp(140), cardHost.getWidth() > 0 ? cardHost.getWidth()
+                : getResources().getDisplayMetrics().widthPixels);
+    }
+
     private void showNext() {
+        hideHints();
         updateSessionUi();
-        hideHints(null);
         if (index >= queue.size()) {
-            cardHost.removeAllViews();
-            card = null;
-            image = null;
-            prevCard = null;
-            prevImage = null;
-            nextCard = null;
-            nextImage = null;
+            card = nextCard = null;
+            image = nextImage = null;
+            imageError = null;
             showDone();
             return;
         }
-        final Item it = queue.get(index);
-        currentUriStr = it.uri.toString();
-
-        boolean reused = false;
-        if (nextCard != null && nextImage != null && nextImage.getDrawable() != null
-                && currentUriStr.equals(nextImage.getTag())) {
-            // 接龙：已加载好的下一张直接提为当前卡，避免销毁重建导致闪一下
-            if (prevCard != null && prevCard != flyingOld && prevCard.getParent() == cardHost) cardHost.removeView(prevCard);
-            if (card != null && card != flyingOld && card.getParent() == cardHost) cardHost.removeView(card);
+        Item item = queue.get(index);
+        boolean promote = nextCard != null && item.key.equals(nextCard.getTag());
+        if (promote) {
             card = nextCard;
             image = nextImage;
-            card.setScaleX(1f);
-            card.setScaleY(1f);
-            card.setAlpha(1f);
-            card.setRotation(0f);
-            card.setTranslationX(0f);
-            card.setTranslationY(0f);
-            while (card.getChildCount() > 1) card.removeViewAt(card.getChildCount() - 1);
-            addDeco(card, it);
-            reused = true;
+        } else {
+            cardHost.removeAllViews();
+            card = createCard(item, false);
+            image = (ImageView) card.getChildAt(0);
+            cardHost.addView(card, new FrameLayout.LayoutParams(-1, -1));
         }
-
-        prevCard = null;
-        prevImage = null;
+        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        card.animate().cancel();
+        card.setTranslationY(0);
+        card.setRotation(0);
+        card.setScaleX(1f);
+        card.setScaleY(1f);
+        if (!promote) {
+            card.setTranslationX(enterFromRight ? deckWidth() * .58f : 0f);
+            card.setAlpha(enterFromRight ? 0f : 1f);
+        }
+        enterFromRight = false;
+        addDeco(card, item);
+        if (!promote || (image.getDrawable() == null && !item.key.equals(image.getTag()))) {
+            loadBitmap(item, image);
+        } else if (image.getDrawable() == null && Boolean.TRUE.equals(image.getTag(R.id.decode_failed))) {
+            imageError.setText("无法读取该图片 · 可选「稍后」");
+        }
+        card.animate().translationX(0f).alpha(1f).setDuration(210L)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
         nextCard = null;
         nextImage = null;
-
-        if (!reused) {
-            // 旧卡片先留在下面垫着，等新图加载完再移除，避免黑帧闪烁
-            staleViews.clear();
-            for (int i = 0; i < cardHost.getChildCount(); i++) {
-                View ch = cardHost.getChildAt(i);
-                if (ch != flyingOld) staleViews.add(ch);
-            }
-            card = new CardView(this);
-            card.setAlpha(0f);   // 先透明，等图片贴好再显形
-            cardHost.addView(card, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            image = new ImageView(this);
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            image.setBackgroundColor(Color.parseColor("#1A1A20"));
-            card.addView(image, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            addDeco(card, it);
-            // 硬件图层：拖动旋转时不重复光栅化，跟手更顺
-            card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-            loadBitmap(it.uri, image);
+        if (index + 1 < queue.size()) {
+            Item incoming = queue.get(index + 1);
+            nextCard = createCard(incoming, true);
+            nextImage = (ImageView) nextCard.getChildAt(0);
+            cardHost.addView(nextCard, 0, new FrameLayout.LayoutParams(-1, -1));
+            nextCard.setTranslationX(deckWidth() * .64f);
+            nextCard.setAlpha(0f);
+            loadBitmap(incoming, nextImage);
         }
-
-        createNextCard();
-
         installGesture();
-
-
-
-        if (enterDir != DIR_NONE) {
-            int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
-                    : getResources().getDisplayMetrics().widthPixels;
-            int h = cardHost.getHeight() > 0 ? cardHost.getHeight() : dp(480);
-            float ox = 0, oy = 0;
-            if (enterDir == DIR_RIGHT) ox = w * 0.62f;
-            else if (enterDir == DIR_LEFT) ox = -w * 0.62f;
-            else if (enterDir == DIR_TOP) oy = -h * 0.55f;
-            else if (enterDir == DIR_BOTTOM) oy = h * 0.55f;
-            card.setTranslationX(ox);
-            card.setTranslationY(oy);
-            card.setScaleX(0.94f);
-            card.setScaleY(0.94f);
-            card.animate().cancel();
-            card.setAlpha(0f);   // 等图贴好再露脸
-            pendingEnter = true;
-            enterDir = DIR_NONE;
-            // 图片还没贴好就先停在起点，等 bind 完成再播，避免动画跑在空白卡上
-            if (image != null && image.getDrawable() != null) playEnter();
-        }
     }
 
-    /** 记下「保留」过的图，下次不再出现 */
     private boolean availableForReview(Item it) {
         if (reviewState.get(it.key) != null) return false;
         return !keepHide || (!keptHidden.contains(it.key) && !keptHidden.contains(legacyUri(it)));
@@ -1113,45 +1151,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 图贴好后播放入场动画 */
-    private void playEnter() {
-        if (!pendingEnter || card == null) return;
-        pendingEnter = false;
-        card.animate().cancel();
-        card.setAlpha(0.35f);
-        card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                .setDuration(enterDuration()).start();
-    }
-
-    /** 入场时长：灵敏度越低，滑入越慢，动画看得更完整 */
-    private int enterDuration() {
-        int s = Math.max(10, Math.min(100, sens));
-        return (int) (340 - 1.8f * s);   // 100%→160ms  60%→232ms  10%→322ms
-    }
-
-    /** 新的下一张垫在最底层，平时停在右侧屏外 */
-    private void createNextCard() {
-        if (index + 1 >= queue.size()) return;
-        nextCard = new CardView(this);
-        cardHost.addView(nextCard, 0, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        nextImage = new ImageView(this);
-        nextImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        nextImage.setBackgroundColor(Color.parseColor("#1A1A20"));
-        nextCard.addView(nextImage, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        nextCard.setTranslationX(cardHost.getWidth() > 0 ? cardHost.getWidth()
-                : getResources().getDisplayMetrics().widthPixels);
-        loadBitmap(queue.get(index + 1).uri, nextImage);
-    }
-
-    private TextView infoView;
-    private final java.util.List<View> staleViews = new java.util.ArrayList<>();
+    private TextView imageError;
 
     /** 卡片上的信息层与截图角标 */
     private void addDeco(CardView c, Item it) {
-        infoView = new TextView(this);
+        TextView infoView = new TextView(this);
+        imageError = infoView;
         infoView.setTextColor(Color.parseColor("#F2F2F7"));
         infoView.setTextSize(11);
         GradientDrawable ig = new GradientDrawable();
@@ -1186,8 +1191,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadBitmap(Uri u, ImageView iv) {
-        String key = u.toString();
+    private void loadBitmap(Item item, ImageView iv) {
+        String key = item.key;
+        Uri u = item.uri;
         iv.setTag(key);
         iv.setImageDrawable(null);
         Bitmap hit = cache.get(key);
@@ -1198,7 +1204,7 @@ public class MainActivity extends Activity {
         pool_exec.execute(() -> {
             Bitmap bm = decode(u, 2000);
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || !key.equals(iv.getTag())) return;
+                if (isFinishing() || isDestroyed() || !key.equals(iv.getTag()) || (iv != image && iv != nextImage)) return;
                 if (bm != null) cache.put(key, bm);
                 bind(bm, iv);
             });
@@ -1235,26 +1241,11 @@ public class MainActivity extends Activity {
     }
 
     private void bind(Bitmap bm, ImageView iv) {
-        boolean isCurrent = iv == image;
-        if (isCurrent) {
-            clearStale();
-            if (card != null && !pendingEnter) card.setAlpha(1f);
-            playEnter();
-        }
-        if (bm == null) {
-            iv.setImageDrawable(null);
-            if (isCurrent && infoView != null) infoView.setText("无法读取该图片 · 可选「稍后」");
-            return;
-        }
         iv.setImageBitmap(bm);
-
-    }
-
-    private void clearStale() {
-        for (View v : staleViews) {
-            if (v != null && v != flyingOld && v.getParent() == cardHost) cardHost.removeView(v);
+        iv.setTag(R.id.decode_failed, bm == null);
+        if (bm == null && iv == image && imageError != null) {
+            imageError.setText("无法读取该图片 · 可选「稍后」");
         }
-        staleViews.clear();
     }
 
     private String formatMeta(Item it) {
@@ -1264,370 +1255,193 @@ public class MainActivity extends Activity {
     }
 
     private void installGesture() {
-        card.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
+        CardView active = card;
+        active.setOnTouchListener((view, event) -> {
+            if (active != card || loadingLibrary || trashPreparing || !pendingTrash.isEmpty()) return false;
+            switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || !v.isShown()) return false;
-                    downY = e.getRawY();
-                    downX = e.getRawX();
-                    curY = downY;
-                    curX = downX;
+                    pointerId = event.getPointerId(0);
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    motion = new DeckMotion(dp(12));
                     dragging = true;
-                    v.animate().cancel();
-                    if (v.getScaleX() != 1f || v.getScaleY() != 1f) {
-                        v.setScaleX(1f);
-                        v.setScaleY(1f);
-                    }
-                    if (v.getAlpha() < 1f) v.setAlpha(1f);
-                    if (velocityTracker == null) velocityTracker = android.view.VelocityTracker.obtain();
-                    velocityTracker.clear();
-                    velocityTracker.addMovement(e);
+                    active.animate().cancel();
+                    if (nextCard != null) nextCard.animate().cancel();
+                    active.setTranslationX(0);
+                    active.setAlpha(1f);
                     return true;
-                case MotionEvent.ACTION_MOVE: {
-                    if (!dragging) return true;
-                    curY = e.getRawY();
-                    curX = e.getRawX();
-                    if (velocityTracker != null) velocityTracker.addMovement(e);
-                    float dx = curX - downX;
-                    float dy = curY - downY;
-                    // 1:1 跟手：手指走多少，卡片就走多少
-                    v.setTranslationX(dx);
-                    v.setTranslationY(dy);
-                    // 默认手感：小位移就有反馈，拖远平滑收住
-                    float rot = dx * 0.05f;
-                    if (rot > 14f) rot = 14f;
-                    else if (rot < -14f) rot = -14f;
-                    v.setRotation(rot);
-
-                    updateNextCard(dx, dy);
-                    if (dx > 0) updatePrevCard(dx);
-
-                    boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    float shown = Math.min(1f, (horizontal ? Math.abs(dx) : Math.abs(dy)) / dp(120));
-                    if (horizontal) {
-                        trashHint.setAlpha(0f);
-                        keepHint.setAlpha(0f);
-                        if (dx < 0) {
-                            backHint.setAlpha(0f);
-                            showHint(laterHint, shown, 0);
-                        } else if (index > 0) {
-                            laterHint.setAlpha(0f);
-                            showHint(backHint, shown, 0);
-                        } else {
-                            laterHint.setAlpha(0f);
-                            backHint.setAlpha(0f);
-                        }
-                    } else {
-                        laterHint.setAlpha(0f);
-                        backHint.setAlpha(0f);
-                        if (dy < 0) {
-                            keepHint.setAlpha(0f);
-                            showHint(trashHint, shown, -1);
-                        } else {
-                            trashHint.setAlpha(0f);
-                            showHint(keepHint, shown, 1);
-                        }
-                    }
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging || event.getPointerId(0) != pointerId) return true;
+                    float dx = event.getRawX() - downX;
+                    float dy = event.getRawY() - downY;
+                    active.setTranslationX(dx);
+                    active.setTranslationY(dy);
+                    active.setRotation(Math.max(-10f, Math.min(10f, dx / dp(15))));
+                    active.rim.tilt(dx / dp(150), dy / dp(150));
+                    DeckMotion.Direction direction = motion.update(dx, dy);
+                    drawIncoming(direction, dx);
+                    showHint(direction, Math.max(Math.abs(dx), Math.abs(dy)) / dp(90));
                     return true;
-                }
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_CANCEL:
                     dragging = false;
-                    if (velocityTracker != null) {
-                        velocityTracker.recycle();
-                        velocityTracker = null;
-                    }
-                    resetCard(v);
+                    pointerId = -1;
+                    settle(active);
                     return true;
-                case MotionEvent.ACTION_UP: {
-                    if (!dragging || v != card) return true;
+                case MotionEvent.ACTION_UP:
+                    if (!dragging || event.getPointerId(0) != pointerId) return true;
                     dragging = false;
-                    curX = e.getRawX();
-                    curY = e.getRawY();
-                    releaseVx = 0f;
-                    releaseVy = 0f;
-                    if (velocityTracker != null) {
-                        velocityTracker.addMovement(e);
-                        velocityTracker.computeCurrentVelocity(1000, 6000f);
-                        releaseVx = velocityTracker.getXVelocity();
-                        releaseVy = velocityTracker.getYVelocity();
-                        velocityTracker.recycle();
-                        velocityTracker = null;
-                    }
-                    float dx = curX - downX;
-                    float dy = curY - downY;
-                    boolean horizontal = Math.abs(dx) > Math.abs(dy);
-                    final float mul = 60f / Math.max(10, Math.min(100, sens));
-                    final float THROW = 620f * mul;
-                    final int distH = (int) (44 * mul);
-                    final int distV = (int) (50 * mul);
-                    boolean throwLeft = dx < -dp(6) && releaseVx < -THROW;
-                    boolean throwRight = dx > dp(6) && releaseVx > THROW;
-                    if (horizontal && (dx < -dp(distH) || throwLeft)) {
-                        commitLater(false);
-                    } else if (horizontal && (dx > dp(distH) || throwRight)) {
-                        if (index == 0) {
-                            resetCard(v);
-                        } else {
-                            // 撤回：旧卡立刻飞走，状态马上回退，右手快速连滑也不丢
-                            liftToFlyLayer(v);
-                            v.animate().translationX(dp(780))
-                                    .rotation(v.getRotation() + 10f)
-                                    .alpha(0.55f).setDuration(240)
-                                    .withEndAction(() -> releaseFly(v)).start();
-                            hideHints(null);
-                            undoLast(true);
-                        }
-                    } else if (!horizontal && dy < -dp(distV)) {
-                        commit(true);
-                    } else if (!horizontal && dy > dp(distV)) {
-                        commit(false);
-                    } else {
-                        resetCard(v);
-                    }
+                    pointerId = -1;
+                    dx = event.getRawX() - downX;
+                    dy = event.getRawY() - downY;
+                    float threshold = dp(52) * 60f / Math.max(10, Math.min(100, sens));
+                    direction = motion.release(dx, dy, Math.max(dp(28), threshold));
+                    if (direction == DeckMotion.Direction.UP) commit(true);
+                    else if (direction == DeckMotion.Direction.DOWN) commit(false);
+                    else if (direction == DeckMotion.Direction.LEFT) commitLater();
+                    else if (direction == DeckMotion.Direction.RIGHT && index > 0) undoLast();
+                    else settle(active);
                     return true;
-                }
+                default:
+                    return true;
             }
-            return false;
         });
     }
 
-
-    /** 把旧卡搬到最上层飞行层，按原始偏移精确定位，滑出动画才看得见 */
-    private void liftToFlyLayer(View c) {
-        if (c == null || c.getParent() != cardHost || flyLayer == null) return;
-        int w = cardHost.getWidth(), h = cardHost.getHeight();
-        if (w <= 0 || h <= 0) return;
-        float tx = c.getTranslationX(), ty = c.getTranslationY();
-        c.setOnTouchListener(null);
-        c.setClickable(false);
-        cardHost.removeView(c);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.leftMargin = cardHost.getLeft() + Math.round(tx);
-        lp.topMargin = cardHost.getTop() + Math.round(ty);
-        flyLayer.addView(c, lp);
-        c.setTranslationX(0f);
-        c.setTranslationY(0f);
-        flyingOld = c;
-    }
-
-    private void releaseFly(View c) {
-        if (c == null) return;
-        c.animate().cancel();
-        if (c.getParent() instanceof ViewGroup) {
-            ((ViewGroup) c.getParent()).removeView(c);
-        }
-        if (flyingOld == c) flyingOld = null;
-    }
-
-    /** 没到阈值：平滑归位 */
-    private void resetCard(View v) {
-        v.animate().cancel();
-        v.setAlpha(1f);
-        v.setVisibility(View.VISIBLE);
-        v.animate().translationX(0f).translationY(0f).rotation(0f)
-                .setInterpolator(new android.view.animation.OvershootInterpolator(0.18f))
-                .setDuration(170).start();
-        hideHints(null);
-        updateNextCard(0f, 0f);
-
-        // 兜底：只处理这张卡自己没归位的情况，且避开换卡与入场动画
-        v.postDelayed(() -> {
-            if (card != v || v.getParent() != cardHost) return;
-            if (enterDir != DIR_NONE) return;
-            if (v.animate() != null && Math.abs(v.getTranslationX()) > 1f) return;
-            if (Math.abs(v.getTranslationY()) > 1f || v.getAlpha() < 1f) {
-                v.setTranslationY(0f);
-                v.setAlpha(1f);
-                v.setVisibility(View.VISIBLE);
-            }
-        }, 700);
-        if (prevCard != null) {
-            int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
-                    : getResources().getDisplayMetrics().widthPixels;
-            prevCard.animate().translationX(w).setDuration(180).start();
-        }
-    }
-
-    private void updateNextCard(float dx, float dy) {
+    private void drawIncoming(DeckMotion.Direction direction, float dx) {
         if (nextCard == null) return;
-        int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
-                : getResources().getDisplayMetrics().widthPixels;
-        boolean horizontal = Math.abs(dx) > Math.abs(dy);
-        if (horizontal && dx > 0) {
-            nextCard.setTranslationX(w);
-            nextCard.setTranslationY(0f);
-            return;
-        }
-        float dist = Math.max(Math.abs(dx), Math.abs(dy));
-        float p = Math.min(1f, dist / (w * 0.75f));
-        nextCard.setTranslationX(w * (1f - p));
+        float pull = DeckMotion.peek(direction, dx, deckWidth());
+        nextCard.setTranslationX(deckWidth() * (.64f - .30f * pull));
         nextCard.setTranslationY(0f);
+        nextCard.setAlpha(nextImage != null && nextImage.getDrawable() != null ? .62f * pull : 0f);
     }
 
-    private void showHint(View hintView, float p, int dir) {
-        hintView.setAlpha(p);
-        float s = 0.72f + 0.28f * p;
-        hintView.setScaleX(s);
-        hintView.setScaleY(s);
-        hintView.setTranslationY(dir * dp(10) * (1f - p));
+    private void settle(View view) {
+        hideHints();
+        if (view == null) return;
+        if (view instanceof CardView) ((CardView) view).rim.tilt(0f, 0f);
+        view.animate().translationX(0).translationY(0).rotation(0).alpha(1f).setDuration(170L).start();
+        if (nextCard != null) {
+            nextCard.animate().translationX(deckWidth() * .64f).alpha(0f).setDuration(140L).start();
+        }
     }
 
-    private void hideHints(View animWith) {
-        trashHint.animate().alpha(0f).setDuration(150).start();
-        keepHint.animate().alpha(0f).setDuration(150).start();
-        laterHint.animate().alpha(0f).setDuration(150).start();
-        backHint.animate().alpha(0f).setDuration(150).start();
+    private void showHint(DeckMotion.Direction direction, float amount) {
+        hideHints();
+        View target;
+        switch (direction) {
+            case UP: target = trashHint; break;
+            case DOWN: target = keepHint; break;
+            case LEFT: target = laterHint; break;
+            case RIGHT: if (index == 0) return; target = backHint; break;
+            default: return;
+        }
+        target.setAlpha(Math.min(1f, amount));
     }
 
-    /** 按松手速度算飞出的时长，甩得越快飞得越快 */
+    private void hideHints() {
+        trashHint.setAlpha(0f);
+        keepHint.setAlpha(0f);
+        laterHint.setAlpha(0f);
+        backHint.setAlpha(0f);
+    }
+
+    private void animateDiscard(CardView old, DeckMotion.Direction direction) {
+        // Only the just-committed card can be in the flight layer. It cannot participate in gestures.
+        if (outgoing != null) {
+            outgoing.animate().withEndAction(null).cancel();
+            flyLayer.removeView(outgoing);
+            outgoing = null;
+        }
+        old.animate().cancel();
+        old.setOnTouchListener(null);
+        old.setEnabled(false);
+        old.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        int width = cardHost.getWidth(), height = cardHost.getHeight();
+        cardHost.removeView(old);
+        if (width <= 0 || height <= 0) return;
+        FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(width, height);
+        size.leftMargin = cardHost.getLeft();
+        size.topMargin = cardHost.getTop();
+        flyLayer.addView(old, size);
+        outgoing = old;
+        float x = old.getTranslationX(), y = old.getTranslationY();
+        if (direction == DeckMotion.Direction.LEFT) x = -width * 1.12f;
+        if (direction == DeckMotion.Direction.UP) y = -height * 1.12f;
+        if (direction == DeckMotion.Direction.DOWN) y = height * 1.12f;
+        old.animate().translationX(x).translationY(y).alpha(0f).setDuration(135L)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    if (outgoing == old) {
+                        flyLayer.removeView(old);
+                        outgoing = null;
+                    }
+                }).start();
+    }
+
     private void commit(boolean delete) {
-        if (loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || card == null || index < 0 || index >= queue.size()) return;
-        if (delete && (image == null || image.getDrawable() == null)) {
-            resetCard(card);
+        changeCard(delete ? DeckMotion.Direction.UP : DeckMotion.Direction.DOWN);
+    }
+
+    private void commitLater() {
+        changeCard(DeckMotion.Direction.LEFT);
+    }
+
+    private boolean deckBlocked() {
+        return loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || photoAccess() == 0;
+    }
+
+    private void changeCard(DeckMotion.Direction direction) {
+        if (deckBlocked() || card == null || index >= queue.size()) return;
+        if (direction == DeckMotion.Direction.UP && (image == null || image.getDrawable() == null)) {
+            settle(card);
             Toast.makeText(this, "看清照片后再标记", Toast.LENGTH_SHORT).show();
             return;
         }
-        final View c = card;
-        final Item it = queue.get(index);
-        showHint(delete ? trashHint : keepHint, 1f, delete ? -1 : 1);
-        enterDir = DIR_RIGHT;
-        // 旧卡搬到飞行层继续滑出，状态立刻推进，新卡同时就位
-        liftToFlyLayer(c);
-        if (delete) {
-            kept.remove(it);
-            setDecision(it, ReviewState.Decision.MARKED);
-        } else {
-            setDecision(it, null);
-            if (!kept.contains(it)) kept.add(it);
-            hideKept(it.key);
+        Item item = queue.get(index);
+        priorDecisions.put(item.key, reviewState.get(item.key));
+        kept.remove(item);
+        if (direction == DeckMotion.Direction.UP) setDecision(item, ReviewState.Decision.MARKED);
+        else if (direction == DeckMotion.Direction.LEFT) setDecision(item, ReviewState.Decision.LATER);
+        else {
+            setDecision(item, null);
+            kept.add(item);
+            hideKept(item.key);
         }
+        dragging = false;
+        pointerId = -1;
+        animateDiscard(card, direction);
+        card = null;
+        image = null;
         index++;
+        enterFromRight = true;
         showNext();
-        c.animate().translationY(delete ? -dp(780) : dp(780))
-                .rotation(c.getRotation() + (delete ? -10f : 10f))
-                .alpha(0.55f).setDuration(240)
-                .withEndAction(() -> releaseFly(c)).start();
     }
 
-    private void commitLater(boolean right) {
-        if (loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || card == null || index < 0 || index >= queue.size()) return;
-        final View c = card;
-        final Item it = queue.get(index);
-        showHint(laterHint, 1f, 0);
-        liftToFlyLayer(c);
-        kept.remove(it);
-        setDecision(it, ReviewState.Decision.LATER);
-        index++;
-        enterDir = DIR_RIGHT;
-        showNext();
-        c.animate().translationX(right ? dp(780) : -dp(780))
-                .rotation(c.getRotation() + (right ? 10f : -10f))
-                .alpha(0.55f).setDuration(240)
-                .withEndAction(() -> releaseFly(c)).start();
-    }
-
-    private void undoLast() { undoLast(true); }
-
-    private void undoLast(boolean animateEnter) {
-        if (loadingLibrary || trashPreparing || !pendingTrash.isEmpty()) return;
-        if (index == 0) {
-            Toast.makeText(this, "已经是第一张了", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        index--;
-        final Item it = queue.get(index);
-        int dir = DIR_NONE;
-        if (marked.contains(it)) dir = DIR_TOP;          // 原来是删除 → 从上切回
-        else if (kept.remove(it)) {
-            dir = DIR_BOTTOM;                          // 原来是保留 → 从下切回
-            keptHidden.remove(it.key);
+    private void undoLast() {
+        if (deckBlocked() || index == 0) return;
+        Item item = queue.get(--index);
+        if (kept.remove(item) && keptHidden.remove(item.key)) {
             prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
         }
-        else if (later.contains(it)) dir = DIR_LEFT;     // 原来是稍后 → 从左切回
-
-        setDecision(it, null);
-        if (card == null || card.getParent() != cardHost) {
-            enterDir = animateEnter ? DIR_LEFT : DIR_NONE;   // 右划撤回：新图从左侧进来
-            showNext();
-            return;
-        }
-
-        currentUriStr = it.uri.toString();
-        card.animate().cancel();
-        card.setVisibility(View.VISIBLE);
-        card.setAlpha(1f);
-        card.setTranslationX(0f);
-        card.setTranslationY(0f);
-        card.setRotation(0f);
-        card.setScaleX(1f);
-        card.setScaleY(1f);
-        while (card.getChildCount() > 1) card.removeViewAt(card.getChildCount() - 1);
-        addDeco(card, it);
-
-        if (prevCard != null) {
-            if (prevCard.getParent() == cardHost) cardHost.removeView(prevCard);
-            prevCard = null;
-            prevImage = null;
-        }
-        if (nextCard != null) {
-            if (nextCard.getParent() == cardHost) cardHost.removeView(nextCard);
-            nextCard = null;
-            nextImage = null;
-        }
-
-        // 同一张卡上直接换图：缓存命中即刻替换，卡片不会消失
-        Bitmap hit = cache.get(currentUriStr);
-        if (hit != null) bind(hit, image);
-        else loadBitmap(it.uri, image);
-
-        createNextCard();
-        installGesture();
-        updateSessionUi();
-
-        if (animateEnter && dir != DIR_NONE) {
-            // 撤回后同样统一从右侧滑入，时长跟随灵敏度
-            int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
-                    : getResources().getDisplayMetrics().widthPixels;
-            card.setTranslationX(w * 0.62f);
-            card.setTranslationY(0f);
-            card.setScaleX(0.94f);
-            card.setScaleY(0.94f);
-            card.setAlpha(0.55f);
-            card.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                    .setDuration(enterDuration()).start();
-        }
+        setDecision(item, priorDecisions.remove(item.key));
+        resetDeck();
+        enterFromRight = true;
+        showNext();
     }
 
-    private void updatePrevCard(float dx) {
-        if (index <= 0) return;
-        int w = cardHost.getWidth() > 0 ? cardHost.getWidth()
-                : getResources().getDisplayMetrics().widthPixels;
-        int h = cardHost.getHeight() > 0 ? cardHost.getHeight() : dp(480);
-        if (prevCard == null) {
-            prevCard = new CardView(this);
-            cardHost.addView(prevCard, 0, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            prevImage = new ImageView(this);
-            prevImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            prevImage.setBackgroundColor(Color.parseColor("#1A1A20"));
-            prevCard.addView(prevImage, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            loadBitmap(queue.get(index - 1).uri, prevImage);
-        }
-        Item prevItem = queue.get(index - 1);
-        int dir = DIR_NONE;
-        if (marked.contains(prevItem)) dir = DIR_TOP;
-        else if (kept.contains(prevItem)) dir = DIR_BOTTOM;
-        else if (later.contains(prevItem)) dir = DIR_LEFT;
-        float p = Math.min(1f, dx / (w * 0.7f));
-        float ox = 0, oy = 0;
-        if (dir == DIR_TOP) oy = -h * (1f - p);
-        else if (dir == DIR_BOTTOM) oy = h * (1f - p);
-        else if (dir == DIR_LEFT) ox = -w * (1f - p);
-        prevCard.setTranslationX(ox);
-        prevCard.setTranslationY(oy);
+    private void replayLater() {
+        if (deckBlocked()) return;
+        resetDeck();
+        queue.clear();
+        queue.addAll(later);
+        queue.sort(MediaRepository.NEWEST_FIRST);
+        priorDecisions.clear();
+        index = 0;
+        inLater = true;
+        filterTitle.setText("稍后再看" + (accessMode == 1 ? " · 部分相册" : ""));
+        enterFromRight = true;
+        showNext();
     }
 
     private void showDone() {
@@ -1635,7 +1449,8 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(12), 0, dp(12), 0);
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+        box.setBackground(glass(24, true));
 
         String title = pool.isEmpty() ? "没有可访问的照片"
                 : queue.isEmpty() ? "当前范围没有待整理照片" : "这一轮看完了";
@@ -1651,18 +1466,11 @@ public class MainActivity extends Activity {
         box.addView(summary);
 
         if (!marked.isEmpty()) box.addView(makeAction("检查待清理照片", "#FFACB4", this::openReview));
-        if (!later.isEmpty()) box.addView(makeAction("再看稍后 " + later.size() + " 张", "#FFD68F", () -> {
-            queue.clear();
-            queue.addAll(later);
-            index = 0;
-            inLater = true;
-            filterTitle.setText("稍后再看");
-            showNext();
-        }));
+        if (!later.isEmpty()) box.addView(makeAction("从堆底再看 " + later.size() + " 张", "#FFD68F", this::replayLater));
         if (accessMode == 1) box.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
         if (inLater) box.addView(makeAction("返回筛选范围", "#BFD2FF", this::applyFilter));
         else box.addView(makeAction("换个筛选范围", "#BFD2FF", this::openFilter));
-        cardHost.addView(box, new FrameLayout.LayoutParams(-1, -1));
+        cardHost.addView(box, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
     }
 
     private void openReview() {
@@ -1749,10 +1557,15 @@ public class MainActivity extends Activity {
             return;
         }
         for (String key : submitted) reviewState.clear(key);
+        trashedCount += submitted.size();
         saveReview();
         cache.evictAll();
         Toast.makeText(this, "系统已确认移入回收站", Toast.LENGTH_SHORT).show();
         loadImages();
+    }
+
+    private void openTutorial() {
+        Tutorial.show(this, () -> prefs.edit().putBoolean("tutorial_v1_done", true).apply());
     }
 
     private int dp(int v) {
@@ -1760,15 +1573,20 @@ public class MainActivity extends Activity {
     }
 
     static class CardView extends FrameLayout {
+        final Glass.Rim rim;
+
         CardView(Activity a) {
             super(a);
             GradientDrawable g = new GradientDrawable();
-            g.setColor(Color.parseColor("#191A22"));
+            g.setColor(0x36222E3D);
             g.setCornerRadius(30 * a.getResources().getDisplayMetrics().density);
             g.setStroke((int) (1 * a.getResources().getDisplayMetrics().density),
                     Color.parseColor("#26FFFFFF"));
             setBackground(g);
-            setElevation(26 * a.getResources().getDisplayMetrics().density);
+            // Keep photos true to color: the glass tint belongs to negative space, not the photo.
+            rim = new Glass.Rim(a.getResources().getDisplayMetrics().density, 30);
+            setForeground(rim);
+            setElevation(5 * a.getResources().getDisplayMetrics().density);
             setCameraDistance(16000 * a.getResources().getDisplayMetrics().density);
             setClipToOutline(true);
         }

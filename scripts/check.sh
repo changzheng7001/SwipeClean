@@ -24,7 +24,8 @@ mkdir -p "$work"/{gen,classes,tests,dex}
 mapfile -d '' sources < <(find src "$work/gen" -name '*.java' -print0)
 javac -g --release 8 -Xlint:-options -encoding UTF-8 -classpath "$platform" -d "$work/classes" "${sources[@]}"
 javac -g --release 8 -Xlint:-options -encoding UTF-8 -classpath "$work/classes" \
-    -d "$work/tests" tests/com/stepx/swipeclean/ReviewStateTest.java
+    -d "$work/tests" tests/com/stepx/swipeclean/*Test.java
 mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
 "$(dirname -- "$aapt")/d8" --release --min-api 26 --lib "$platform" --output "$work/dex" "${classes[@]}"
 java -classpath "$work/classes:$work/tests" com.stepx.swipeclean.ReviewStateTest
+java -classpath "$work/classes:$work/tests" com.stepx.swipeclean.DeckAndCalendarTest

@@ -40,6 +40,9 @@ final class MediaRepository {
         }
     }
 
+    static final Comparator<Item> NEWEST_FIRST = (a, b) ->
+            PhotoOrder.newestFirst(a.added, a.uri.toString(), b.added, b.uri.toString());
+
     private final ContentResolver resolver;
 
     MediaRepository(ContentResolver resolver) { this.resolver = resolver; }
@@ -68,8 +71,7 @@ final class MediaRepository {
                         c.getString(4), c.getString(5)));
             }
         }
-        items.sort(Comparator.comparingLong((Item i) -> i.added).reversed()
-                .thenComparing(i -> i.uri.toString()));
+        items.sort(NEWEST_FIRST);
         return items;
     }
 }
