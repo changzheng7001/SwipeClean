@@ -31,6 +31,7 @@ final class GalleryViewer extends FrameLayout {
         void advance(int step);
         MediaLibrary.Item nextAfterMark();
         void fullScreenChanged(boolean fullScreen);
+        void pinchBackdrop(boolean revealing);
         void trash();
         void openBatch();
         void overview();
@@ -60,6 +61,12 @@ final class GalleryViewer extends FrameLayout {
     private float downX, downY, lastY, shiftX, shiftY, zoom = 1f, markPull;
     private boolean multi, busy, seeking, animateClose, fullScreen, marking, panning;
     private boolean moved, risingReady, pinchReveal, hintShown;
+    private boolean hasBefore, hasAfter, pendingTransform;
+    private float lastGridReveal = Float.NaN;
+    private final Runnable transformFrame = () -> {
+        pendingTransform = false;
+        paintTransform();
+    };
     private final Runnable hideHint;
     private final Runnable syncPlayback = new Runnable() {
         @Override public void run() {
@@ -181,9 +188,9 @@ final class GalleryViewer extends FrameLayout {
                 zoom = Math.max(0.55f, Math.min(1f, zoom * detector.getScaleFactor()));
                 if (fullScreen && !pinchReveal && zoom < .985f) {
                     pinchReveal = true;
-                    listener.fullScreenChanged(false);
+                    listener.pinchBackdrop(true);
                 }
-                paintTransform();
+                scheduleTransform();
                 return true;
             }
         });
@@ -253,6 +260,7 @@ final class GalleryViewer extends FrameLayout {
 
     void open() {
         if (fullScreen) setFullScreen(false);
+        lastGridReveal = Float.NaN;
         bind();
         multi = pinchReveal = false;
         animateClose = false;
@@ -270,12 +278,18 @@ final class GalleryViewer extends FrameLayout {
         if (shown == null || item == null || !shown.key.equals(item.key)) stopPlayback();
         shown = item;
         if (item == null) return;
-        loader.load(before.image, listener.around(-1), pagePixels(), false);
-        loader.load(after.image, listener.around(1), pagePixels(), false);
+        MediaLibrary.Item previous = listener.around(-1), next = listener.around(1);
+        hasBefore = previous != null;
+        hasAfter = next != null;
         MediaLibrary.Item candidate = listener.nextAfterMark();
         risingReady = candidate != null;
-        loader.load(rising.image, candidate, pagePixels(), false);
-        loader.load(current.image, item, pagePixels(), false);
+        normaliseSlots();
+        int raster = pagePixels();
+        // Always prioritise the center, then the shared right/incoming image.
+        loader.load(current.image, item, raster, false);
+        loader.load(after.image, next, raster, false);
+        loader.load(rising.image, candidate, raster, false);
+        loader.load(before.image, previous, raster, false);
         date.setText(item.day.format(GalleryGrid.HEADER));
         touch.setContentDescription(item.video ? "视频查看器" : fullScreen ? "全屏照片，点按返回卡片" : "照片，点按全屏");
         tips.getChildAt(1).setVisibility(item.video ? VISIBLE : GONE);
@@ -307,14 +321,47 @@ final class GalleryViewer extends FrameLayout {
     }
 
     void updateBatch(int count, boolean currentMarked, boolean enabled) {
-        batchAction.setText(currentMarked ? "已标记  ·  待清理 " + count : "待清理 " + count);
+        String badge = currentMarked ? "已标记  ·  待清理 " + count : "待清理 " + count;
+        if (!badge.contentEquals(batchAction.getText())) batchAction.setText(badge);
         batchAction.setVisibility(count > 0 ? VISIBLE : GONE);
         batchAction.setEnabled(enabled);
     }
 
     boolean inMotion() { return busy || velocity != null; }
 
-    void setBlocked(boolean blocked) { touch.setEnabled(!blocked); }
+    void setBlocked(boolean blocked) {
+        touch.setEnabled(!blocked);
+        if (blocked && velocity != null) cancelContact();
+    }
+
+    private void cancelContact() {
+        if (pendingTransform) removeCallbacks(transformFrame);
+        pendingTransform = false;
+        if (velocity != null) {
+            velocity.recycle();
+            velocity = null;
+        }
+        if (pinchReveal) listener.pinchBackdrop(false);
+        pinchReveal = multi = false;
+        axis = ViewerMotion.Direction.NONE;
+        shiftX = shiftY = markPull = 0f;
+        zoom = 1f;
+        paintTransform();
+    }
+
+    private void scheduleTransform() {
+        if (pendingTransform) return;
+        pendingTransform = true;
+        postOnAnimation(transformFrame);
+    }
+
+    private void flushTransform() {
+        if (pendingTransform) {
+            removeCallbacks(transformFrame);
+            pendingTransform = false;
+            paintTransform();
+        }
+    }
 
     private boolean gesture(MotionEvent ev) {
         if (busy || !touch.isEnabled()) return true;
@@ -339,7 +386,7 @@ final class GalleryViewer extends FrameLayout {
             stopPlayback();
             longPhoto.stopPan();
             shiftX = shiftY = markPull = 0f;
-            paintTransform();
+            scheduleTransform();
         }
         scale.onTouchEvent(ev);
         if (action == MotionEvent.ACTION_MOVE && !multi && ev.getPointerCount() == 1) {
@@ -362,23 +409,16 @@ final class GalleryViewer extends FrameLayout {
                 }
             } else {
                 axis = cue;
-                if (isHorizontal(cue)) {
-                    shiftX = horizontalShift(dx);
-                    shiftY = dy * .10f;
-                } else if (isVertical(cue)) {
-                    shiftX = dx * .24f;
-                    shiftY = cue == ViewerMotion.Direction.UP ? dy * .86f : dy * .18f;
-                } else {
-                    shiftX = dx * .16f;
-                    shiftY = dy * .16f;
-                }
-                markPull = cue == ViewerMotion.Direction.UP
-                        ? ViewerMotion.markPull(dx, dy, getWidth(), getHeight(), slop) : 0f;
+                float vertical = ViewerMotion.verticalWeight(dx, dy);
+                shiftX = horizontalShift(dx) * (1f - vertical) + dx * .24f * vertical;
+                shiftY = dy * (.10f + (dy < 0f ? .76f : .08f) * vertical);
+                markPull = ViewerMotion.markPull(dx, dy, getWidth(), getHeight(), slop) * vertical;
             }
-            paintTransform();
+            scheduleTransform();
         }
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
-            velocity.computeCurrentVelocity(1000);
+            flushTransform();
+            velocity.computeCurrentVelocity(1000, ViewConfiguration.get(getContext()).getScaledMaximumFlingVelocity());
             float vx = velocity.getXVelocity(), vy = velocity.getYVelocity();
             velocity.recycle();
             velocity = null;
@@ -405,7 +445,7 @@ final class GalleryViewer extends FrameLayout {
                 }
             } else {
                 glide(0f, 0f, 1f, 0f, 240, () -> {
-                    if (fullScreen && pinchReveal) listener.fullScreenChanged(true);
+                    if (pinchReveal) listener.pinchBackdrop(false);
                     pinchReveal = false;
                     multi = false;
                     axis = ViewerMotion.Direction.NONE;
@@ -444,37 +484,37 @@ final class GalleryViewer extends FrameLayout {
         int step = dx < 0 ? 1 : -1;
         float limit = getWidth() * 1.04f;
         float drag = ViewerMotion.clamp(dx, -limit, limit);
-        return listener.around(step) == null ? drag * .24f : drag;
+        return (step < 0 ? !hasBefore : !hasAfter) ? drag * .24f : drag;
     }
 
-    private void restUnderCurrent(Card card) {
+    private void resetSlot(Card card, boolean active) {
         card.setTranslationY(0f);
         card.setRotation(0f);
-        card.setZ(0f);
+        card.setScaleX(1f);
+        card.setScaleY(1f);
+        card.setAlpha(1f);
+        card.setZ(active ? 1f : 0f);
+    }
+
+    private void normaliseSlots() {
+        resetSlot(before, false);
+        resetSlot(after, false);
+        resetSlot(rising, false);
+        resetSlot(current, true);
+    }
+
+    private static void visible(View view, boolean shown) {
+        int state = shown ? VISIBLE : INVISIBLE;
+        if (view.getVisibility() != state) view.setVisibility(state);
     }
 
     private void paintTransform() {
         if (longPhoto == null || tint == null) return;
         float width = getWidth();
         boolean horizontal = !marking && isHorizontal(axis);
-        before.setVisibility(horizontal && axis == ViewerMotion.Direction.RIGHT && shiftX > 0
-                && listener.around(-1) != null ? VISIBLE : INVISIBLE);
-        after.setVisibility(horizontal && axis == ViewerMotion.Direction.LEFT && shiftX < 0
-                && listener.around(1) != null ? VISIBLE : INVISIBLE);
-        rising.setVisibility(markPull > .01f && risingReady ? VISIBLE : INVISIBLE);
-        restUnderCurrent(before);
-        restUnderCurrent(after);
-        restUnderCurrent(rising);
-        before.setScaleX(1f);
-        before.setScaleY(1f);
-        before.setAlpha(1f);
-        after.setScaleX(1f);
-        after.setScaleY(1f);
-        after.setAlpha(1f);
-        current.setScaleX(1f);
-        current.setScaleY(1f);
-        current.setAlpha(1f);
-        current.setZ(1f);
+        visible(before, horizontal && axis == ViewerMotion.Direction.RIGHT && shiftX > 0 && hasBefore);
+        visible(after, horizontal && axis == ViewerMotion.Direction.LEFT && shiftX < 0 && hasAfter);
+        visible(rising, markPull > .01f && risingReady);
         before.setTranslationX(shiftX - width);
         after.setTranslationX(shiftX + width);
         rising.setTranslationX(ViewerMotion.markEntry(width) * (1f - markPull));
@@ -487,8 +527,8 @@ final class GalleryViewer extends FrameLayout {
         // Keep the preview underneath any pending strips; remove it from the long-image
         // viewport once detailed pixels arrive, except when linking a horizontal gesture.
         boolean showLong = fullScreen && !horizontal && longPhoto.active();
-        longPhoto.setVisibility(showLong ? VISIBLE : INVISIBLE);
-        current.setVisibility(showLong && (longPhoto.hasTiles() || current.image.getDrawable() instanceof BitmapDrawable) ? INVISIBLE : VISIBLE);
+        visible(longPhoto, showLong);
+        visible(current, !showLong || (!longPhoto.hasTiles() && !(current.image.getDrawable() instanceof BitmapDrawable)));
         stage.setScaleX(zoom);
         stage.setScaleY(zoom);
         stage.setAlpha(ViewerMotion.clamp(animateClose ? (zoom - .47f) / .53f
@@ -496,7 +536,11 @@ final class GalleryViewer extends FrameLayout {
         tint.setAlpha(fullScreen ? 0f : ViewerMotion.clamp(-shiftY / Glass.dp(getContext(), 95), 0f, 1f));
         if (getVisibility() == VISIBLE) {
             float reveal = (multi && (!fullScreen || pinchReveal)) || animateClose ? (1f - zoom) / .44f : 0f;
-            listener.revealGrid(ViewerMotion.clamp(reveal, 0f, 1f));
+            float clamped = ViewerMotion.clamp(reveal, 0f, 1f);
+            if (clamped != lastGridReveal) {
+                lastGridReveal = clamped;
+                listener.revealGrid(clamped);
+            }
         }
     }
 
@@ -506,8 +550,13 @@ final class GalleryViewer extends FrameLayout {
         paintTransform();
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && velocity != null) cancelContact();
+    }
+
     private boolean page(int step) {
-        if (busy || listener.around(step) == null) return false;
+        if (busy || (step < 0 ? !hasBefore : !hasAfter)) return false;
         stopPlayback();
         axis = step > 0 ? ViewerMotion.Direction.LEFT : ViewerMotion.Direction.RIGHT;
         glide(-step * getWidth(), 0f, 1f, 0f, 315, () -> {
@@ -541,13 +590,19 @@ final class GalleryViewer extends FrameLayout {
     private void closeToGrid() {
         if (busy || !touch.isEnabled()) return;
         stopPlayback();
-        if (fullScreen) listener.fullScreenChanged(false);
+        if (fullScreen && !pinchReveal) {
+            pinchReveal = true;
+            listener.pinchBackdrop(true);
+        }
         animateClose = true;
         glide(0f, 0f, .47f, 0f, 245, () -> {
             animateClose = multi = false;
             axis = ViewerMotion.Direction.NONE;
             setVisibility(GONE);
+            if (pinchReveal) listener.pinchBackdrop(false);
+            pinchReveal = false;
             if (fullScreen) setFullScreen(false);
+            lastGridReveal = Float.NaN;
             listener.overview();
             zoom = 1f;
             paintTransform();
@@ -615,13 +670,16 @@ final class GalleryViewer extends FrameLayout {
             }
             return;
         }
-        video = new VideoView(getContext());
-        current.addView(video, new LayoutParams(-1, -1, Gravity.CENTER));
-        video.setOnPreparedListener(mp -> {
+        VideoView player = new VideoView(getContext());
+        video = player;
+        current.addView(player, new LayoutParams(-1, -1, Gravity.CENTER));
+        player.setOnPreparedListener(mp -> {
+            if (video != player) return;
             seek.setVisibility(VISIBLE);
-            seek.setMax(video.getDuration());
+            seek.setMax(player.getDuration());
         });
-        video.setOnErrorListener((mp, what, extra) -> {
+        player.setOnErrorListener((mp, what, extra) -> {
+            if (video != player) return true;
             stopPlayback();
             android.widget.Toast.makeText(getContext(), "无法播放此视频", android.widget.Toast.LENGTH_SHORT).show();
             return true;
@@ -632,14 +690,14 @@ final class GalleryViewer extends FrameLayout {
     }
 
     void stopPlayback() {
+        VideoView player = video;
+        if (player == null) return;
+        video = null;
         removeCallbacks(syncPlayback);
-        if (video != null) {
-            video.setOnPreparedListener(null);
-            video.setOnErrorListener(null);
-            video.stopPlayback();
-            if (video.getParent() instanceof FrameLayout) ((FrameLayout) video.getParent()).removeView(video);
-            video = null;
-        }
+        player.setOnPreparedListener(null);
+        player.setOnErrorListener(null);
+        try { player.stopPlayback(); } catch (IllegalStateException ignored) { }
+        if (player.getParent() instanceof FrameLayout) ((FrameLayout) player.getParent()).removeView(player);
         videoAction.setText("播放");
         seek.setVisibility(GONE);
         seeking = false;
@@ -648,11 +706,8 @@ final class GalleryViewer extends FrameLayout {
     void release() {
         stopPlayback();
         removeCallbacks(hideHint);
-        longPhoto.release();
-        if (velocity != null) {
-            velocity.recycle();
-            velocity = null;
-        }
         if (motion != null) motion.cancel();
+        cancelContact();
+        longPhoto.release();
     }
 }

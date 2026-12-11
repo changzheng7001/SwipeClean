@@ -22,6 +22,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.DatePicker;
 import android.widget.FrameLayout;
@@ -54,8 +55,10 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private ImageLoader loader;
     private GalleryGrid adapter;
     private GalleryViewer viewer;
-    private FrameLayout root;
-    private LinearLayout gallery, empty;
+    private FrameLayout root, gallery;
+    private LinearLayout empty, galleryHeader;
+    private Insets safeInsets = Insets.NONE;
+    private boolean immersive, previewBackdrop, updatingGridPadding, gridDecorDirty;
     private LinearLayout settings;
     private TextView resetControl, resetDetails;
     private boolean resettingVisits;
@@ -100,9 +103,17 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
 
     private void configureWindow() {
         Window win = getWindow();
+        win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        win.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                | WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         win.setDecorFitsSystemWindows(false);
+        WindowManager.LayoutParams lp = win.getAttributes();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        win.setAttributes(lp);
         win.setStatusBarColor(Color.TRANSPARENT);
         win.setNavigationBarColor(Color.TRANSPARENT);
+        win.setNavigationBarDividerColor(Color.TRANSPARENT);
         win.setStatusBarContrastEnforced(false);
         win.setNavigationBarContrastEnforced(false);
         win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -111,46 +122,50 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private void build() {
         root = new FrameLayout(this);
         setContentView(root);
-        gallery = new LinearLayout(this);
-        gallery.setOrientation(LinearLayout.VERTICAL);
-        int pad = Glass.dp(this, 6);
+        gallery = new FrameLayout(this);
         root.addView(gallery, new FrameLayout.LayoutParams(-1, -1));
-        date = galleryIcon(R.drawable.ic_calendar, "按日期跳转", this::chooseDateFromTop);
-        FrameLayout toolbar = screenHeader("所有照片", date,
-                galleryIcon(R.drawable.ic_options, "设置", this::openSettings));
-        gallery.addView(toolbar, new LinearLayout.LayoutParams(-1, Glass.dp(this, 60)));
-        access = Glass.control(this, "管理照片与视频访问");
-        access.setOnClickListener(v -> askAccess());
-        LinearLayout.LayoutParams accessSlot = new LinearLayout.LayoutParams(-2, -2);
-        accessSlot.gravity = Gravity.CENTER_HORIZONTAL;
-        accessSlot.bottomMargin = pad;
-        gallery.addView(access, accessSlot);
-        FrameLayout content = new FrameLayout(this);
-        gallery.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        batchControl = Glass.control(this, "");
-        batchControl.setOnClickListener(v -> openBatch());
-        LinearLayout.LayoutParams batchParams = new LinearLayout.LayoutParams(-2, -2);
-        batchParams.gravity = Gravity.CENTER_HORIZONTAL;
-        batchParams.setMargins(0, pad, 0, pad);
-        gallery.addView(batchControl, batchParams);
         grid = new ListView(this);
         grid.setDivider(null);
         grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
         grid.setItemsCanFocus(true);
         grid.setCacheColorHint(Color.TRANSPARENT);
         grid.setClipToPadding(false);
-        grid.setPadding(0, 0, 0, Glass.dp(this, 8));
+        grid.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        grid.setFastScrollStyle(R.style.GalleryFastScroll);
+        grid.setVerticalFadingEdgeEnabled(false);
         adapter = new GalleryGrid(this, loader, counts, batch, new GalleryGrid.Listener() {
             @Override public void open(int item) { show(item, true); }
             @Override public void date(LocalDate day) { pickDate(day); }
         });
         grid.setAdapter(adapter);
         grid.addOnLayoutChangeListener((v, l, t, r, b, pl, pt, pr, pb) -> {
-            if (r-l == pr-pl || r <= l) return;
-            LocalDate anchor = adapter.dateAt(grid.getFirstVisiblePosition());
-            if (adapter.configureWidth(r-l) && anchor != null) grid.setSelection(adapter.datePosition(anchor));
+            if (r-l != pr-pl && r > l) {
+                LocalDate anchor = adapter.dateAt(grid.getFirstVisiblePosition());
+                if (adapter.configureWidth(r-l) && anchor != null) grid.setSelection(adapter.datePosition(anchor));
+            }
+            refreshFastScroll();
         });
-        content.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        gallery.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+
+        int pad = Glass.dp(this, 6);
+        galleryHeader = new LinearLayout(this);
+        galleryHeader.setOrientation(LinearLayout.VERTICAL);
+        date = galleryIcon(R.drawable.ic_calendar, "按日期跳转", this::chooseDateFromTop);
+        galleryHeader.addView(screenHeader("所有照片", date,
+                galleryIcon(R.drawable.ic_options, "设置", this::openSettings)),
+                new LinearLayout.LayoutParams(-1, Glass.dp(this, 60)));
+        access = Glass.control(this, "管理照片与视频访问");
+        access.setOnClickListener(v -> askAccess());
+        LinearLayout.LayoutParams accessSlot = new LinearLayout.LayoutParams(-2, -2);
+        accessSlot.gravity = Gravity.CENTER_HORIZONTAL;
+        accessSlot.bottomMargin = pad;
+        galleryHeader.addView(access, accessSlot);
+        gallery.addView(galleryHeader, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        batchControl = Glass.control(this, "");
+        batchControl.setOnClickListener(v -> openBatch());
+        gallery.addView(batchControl, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+
         empty = new LinearLayout(this);
         empty.setOrientation(LinearLayout.VERTICAL);
         empty.setGravity(Gravity.CENTER);
@@ -159,21 +174,53 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         empty.setPadding(box, box, box, box);
         emptyLabel = Glass.label(this, "正在读取图库…", 15);
         empty.addView(emptyLabel);
-        content.addView(empty, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        gallery.addView(empty, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         viewer = new GalleryViewer(this, loader, this);
         viewer.setVisibility(View.GONE);
         root.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
         buildSettings();
+
+        galleryHeader.addOnLayoutChangeListener((v, l, t, r, b, pl, pt, pr, pb) -> scheduleGridPadding());
+        batchControl.addOnLayoutChangeListener((v, l, t, r, b, pl, pt, pr, pb) -> scheduleGridPadding());
         root.setOnApplyWindowInsetsListener((v, w) -> {
-            Insets safe = w.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            applySafeMargins(gallery, safe);
-            applySafeMargins(viewer, safe);
-            applySafeMargins(settings, safe);
+            safeInsets = w.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            // Only fixed controls stay in the safe area. The list itself reaches both display edges.
+            applySafeMargins(gallery, Insets.of(safeInsets.left, 0, safeInsets.right, 0));
+            applySafeMargins(galleryHeader, Insets.of(0, safeInsets.top, 0, 0));
+            applySafeMargins(batchControl, Insets.of(0, 0, 0, safeInsets.bottom + Glass.dp(this, 6)));
+            updateViewerInsets();
+            applySafeMargins(settings, safeInsets);
+            scheduleGridPadding();
             return w;
         });
         root.requestApplyInsets();
         refreshBatch();
         refreshAccessControl();
+    }
+
+    private void scheduleGridPadding() {
+        if (updatingGridPadding || grid == null) return;
+        updatingGridPadding = true;
+        grid.post(() -> {
+            updatingGridPadding = false;
+            if (destroyed) return;
+            int leading = safeInsets.top + galleryHeader.getHeight();
+            int trailing = batchControl.getVisibility() == View.VISIBLE
+                    ? safeInsets.bottom + batchControl.getHeight() + Glass.dp(this, 12) : 0;
+            if (grid.getPaddingTop() != leading || grid.getPaddingBottom() != trailing) {
+                grid.setPadding(0, leading, 0, trailing);
+            }
+        });
+    }
+
+    private void refreshFastScroll() {
+        // The native fast thumb maps the length of the track to the whole chronological list,
+        // instead of treating a swipe on the edge as ordinary one-screen scrolling.
+        boolean canJump = (adapter.getCount() > grid.getChildCount() && grid.getHeight() > 0)
+                || grid.canScrollVertically(-1) || grid.canScrollVertically(1);
+        if (grid.isFastScrollAlwaysVisible() != canJump) grid.setFastScrollAlwaysVisible(canJump);
+        if (grid.isFastScrollEnabled() != canJump) grid.setFastScrollEnabled(canJump);
+        grid.setVerticalScrollBarEnabled(false);
     }
 
     private void applySafeMargins(View view, Insets safe) {
@@ -184,20 +231,45 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         view.setLayoutParams(lp);
     }
 
+    private void updateViewerInsets() {
+        if (viewer != null) applySafeMargins(viewer, immersive ? Insets.NONE : safeInsets);
+    }
+
     @Override public void fullScreenChanged(boolean fullScreen) {
-        // Do not pad the root itself: this surface extends beneath status and gesture bars.
-        int color = fullScreen ? Color.BLACK : Color.TRANSPARENT;
-        root.setBackgroundColor(color);
-        Window w = getWindow();
-        w.setStatusBarColor(color);
-        w.setNavigationBarColor(color);
-        w.setNavigationBarDividerColor(color);
-        w.setStatusBarContrastEnforced(false);
-        w.setNavigationBarContrastEnforced(false);
-        android.view.WindowInsetsController ctrl = w.getInsetsController();
-        if (ctrl != null) ctrl.setSystemBarsAppearance(0,
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        boolean modeChanged = immersive != fullScreen;
+        immersive = fullScreen;
+        previewBackdrop = false;
+        paintWindowBackground();
+        updateViewerInsets();
+        if (modeChanged) updateSystemBars();
+    }
+
+    @Override public void pinchBackdrop(boolean revealing) {
+        if (!immersive || previewBackdrop == revealing) return;
+        previewBackdrop = revealing;
+        paintWindowBackground();
+    }
+
+    private void paintWindowBackground() {
+        int color = immersive && !previewBackdrop ? Color.BLACK : Color.TRANSPARENT;
+        if (root != null) root.setBackgroundColor(color);
+        // Cover any area that the device reserves outside the app's content frame.
+        getWindow().setBackgroundDrawable(new ColorDrawable(color));
+    }
+
+    private void updateSystemBars() {
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (c == null) return;
+        c.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (immersive) c.hide(WindowInsets.Type.systemBars());
+        else c.show(WindowInsets.Type.systemBars());
+    }
+
+    @Override public void onWindowFocusChanged(boolean active) {
+        super.onWindowFocusChanged(active);
+        if (active) updateSystemBars();
     }
 
     private ImageButton galleryIcon(int res, String label, Runnable action) {
@@ -282,7 +354,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         try {
             version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (PackageManager.NameNotFoundException ignored) {}
-        TextView about = Glass.label(this, "划片图库  " + version, 12);
+        TextView about = Glass.label(this, getString(R.string.app_name) + "  " + version, 12);
         about.setPadding(0, Glass.dp(this, 4), 0, Glass.dp(this, 7));
         options.addView(about, new LinearLayout.LayoutParams(-1, -2));
         root.addView(settings, new FrameLayout.LayoutParams(-1, -1));
@@ -329,6 +401,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private void closeSettings() {
         if (resettingVisits) return;
         settings.setVisibility(View.GONE);
+        fullScreenChanged(false);
         revealGrid(1f);
         gallery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
     }
@@ -383,7 +456,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
                 resetControl.setEnabled(true);
                 if (completed) {
                     counts.clear();
-                    adapter.notifyDataSetChanged();
+                    invalidateGridDecor();
                     resetDetails.setText("浏览记录已重置。下次打开照片或视频会重新计数。");
                 } else {
                     Toast.makeText(this, "浏览记录未能重置，请重试", Toast.LENGTH_SHORT).show();
@@ -514,6 +587,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         }
         excludedTrash.retainAll(stillListed);
         items = filtered;
+        gridDecorDirty = false;
         adapter.replace(items);
         if (initial && restoreRow < adapter.getCount()) grid.setSelectionFromTop(restoreRow, restoreRowTop);
         int newIndex = find(key);
@@ -542,6 +616,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
         refreshAccessControl();
         refreshBatch();
+        grid.post(this::refreshFastScroll);
     }
     private void pickDate(LocalDate base) {
         if (items.isEmpty()) return;
@@ -588,9 +663,9 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         if (selected < 0 || selected >= items.size() || pendingTrash != null || preparingTrash
                 || settings.getVisibility() == View.VISIBLE) return;
         index = selected;
-        if (mark) visit();
         viewer.setBlocked(false);
         viewer.setVisibility(View.VISIBLE);
+        if (mark) visit();
         refreshBatch();
         gallery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         viewer.open();
@@ -612,7 +687,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         if (selected == null) return;
         String key = selected.key;
         counts.put(key, GalleryLogic.nextVisitCount(counts.getOrDefault(key, 0)));
-        adapter.notifyDataSetChanged();
+        invalidateGridDecor();
         worker.execute(() -> {
             try {
                 library.record(key);
@@ -623,7 +698,20 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             }
         });
     }
+    private void invalidateGridDecor() {
+        if (viewer != null && viewer.getVisibility() == View.VISIBLE && gallery.getVisibility() != View.VISIBLE) {
+            gridDecorDirty = true;
+        } else {
+            gridDecorDirty = false;
+            adapter.notifyDataSetChanged();
+        }
+    }
+
     @Override public void revealGrid(float opacity) {
+        if (opacity > 0f && gridDecorDirty) {
+            gridDecorDirty = false;
+            adapter.notifyDataSetChanged();
+        }
         gallery.setAlpha(opacity);
         gallery.setVisibility(opacity > 0f ? View.VISIBLE : View.INVISIBLE);
     }
@@ -634,7 +722,6 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         revealGrid(1f);
         gallery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         index = -1;
-        adapter.notifyDataSetChanged();
         if (row >= 0 && (row < grid.getFirstVisiblePosition() || row > grid.getLastVisiblePosition())) {
             int top = adapter.datePosition(adapter.dateAt(row));
             grid.setSelection(row - top <= 3 ? top : row);
@@ -662,7 +749,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         }
         saveMarks();
         refreshBatch();
-        adapter.notifyDataSetChanged();
+        invalidateGridDecor();
         waitingAnimation = true;
         viewer.afterTrash(() -> {
             waitingAnimation = false;
@@ -688,6 +775,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         batchControl.setText(label);
         batchControl.setVisibility(batch.size() == 0 ? View.GONE : View.VISIBLE);
         batchControl.setEnabled(available);
+        scheduleGridPadding();
         MediaLibrary.Item current = around(0);
         viewer.updateBatch(batch.size(), current != null && batch.contains(current.key), available);
     }
@@ -743,7 +831,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private void changedMarks() {
         saveMarks();
         refreshBatch();
-        adapter.notifyDataSetChanged();
+        invalidateGridDecor();
     }
 
     private void submitBatch() {

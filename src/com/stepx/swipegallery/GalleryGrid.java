@@ -7,6 +7,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
+import android.widget.SectionIndexer;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -20,7 +21,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-final class GalleryGrid extends BaseAdapter {
+final class GalleryGrid extends BaseAdapter implements SectionIndexer {
     interface Listener {
         void open(int index);
         void date(LocalDate day);
@@ -34,6 +35,8 @@ final class GalleryGrid extends BaseAdapter {
     private final TrashBatch batch;
     private List<MediaLibrary.Item> media = Collections.emptyList();
     private List<GalleryLogic.Row> rows = Collections.emptyList();
+    private int[] dayStarts = new int[0];
+    private String[] daySections = new String[0];
     GalleryGrid(Context ctx, ImageLoader loader, Map<String, Integer> visits, TrashBatch batch, Listener listener) {
         this.ctx = ctx;
         this.loader = loader;
@@ -59,7 +62,20 @@ final class GalleryGrid extends BaseAdapter {
         ArrayList<LocalDate> dates = new ArrayList<>(items.size());
         for (MediaLibrary.Item item : items) dates.add(item.day);
         rows = GalleryLogic.rows(dates, columns);
+        dayStarts = GalleryLogic.sectionStarts(rows);
+        daySections = new String[dayStarts.length];
+        LocalDate today = LocalDate.now();
+        for (int i = 0; i < dayStarts.length; i++) {
+            daySections[i] = GalleryLogic.dayTitle(rows.get(dayStarts[i]).day, today);
+        }
         notifyDataSetChanged();
+    }
+    @Override public Object[] getSections() { return daySections; }
+    @Override public int getPositionForSection(int section) {
+        return GalleryLogic.startOfSection(dayStarts, section);
+    }
+    @Override public int getSectionForPosition(int position) {
+        return GalleryLogic.sectionAt(dayStarts, position);
     }
     int datePosition(LocalDate day) { return GalleryLogic.jumpRow(rows, day); }
     int itemPosition(int index) {
@@ -90,7 +106,7 @@ final class GalleryGrid extends BaseAdapter {
                 label.setBackground(Glass.softPill(ctx, 20));
                 header.addView(label, new FrameLayout.LayoutParams(-2, Glass.dp(ctx, 34), Gravity.START));
             } else label = (TextView) header.getChildAt(0);
-            label.setText(GalleryLogic.dayTitle(row.day, LocalDate.now()) + "  ⌄");
+            label.setText(GalleryLogic.dayTitle(row.day, LocalDate.now()));
             header.setContentDescription(row.day.format(HEADER) + "，点按选择跳转日期");
             header.setOnClickListener(v -> listener.date(row.day));
             header.setFocusable(true);

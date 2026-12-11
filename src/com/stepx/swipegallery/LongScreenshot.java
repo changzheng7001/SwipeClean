@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -41,7 +42,7 @@ final class LongScreenshot extends View {
     private Uri uri;
     private int generation, imageW, imageH, tileHeight, sample;
     private float offset;
-    private boolean firstDraw, available;
+    private boolean firstDraw, available, released;
     private final Runnable stateChanged;
     private final Supplier<Bitmap> preview;
 
@@ -59,13 +60,14 @@ final class LongScreenshot extends View {
     boolean hasTiles() { return firstDraw; }
 
     void show(Uri item) {
-        if (item.equals(uri)) return;
-        clear();
+        if (released || item.equals(uri)) return;
+        if (uri != null) clear();
         uri = item;
         inspect();
     }
 
     void clear() {
+        if (uri == null && !available) return;
         generation++;
         uri = null;
         available = false;
@@ -80,10 +82,10 @@ final class LongScreenshot extends View {
     }
 
     private void inspect() {
-        if (uri == null || getWidth() == 0 || getHeight() == 0) return;
+        if (released || uri == null || getWidth() == 0 || getHeight() == 0) return;
         int request = ++generation;
         Uri target = uri;
-        io.execute(() -> {
+        submit(() -> {
             int width = 0, height = 0;
             try (ParcelFileDescriptor file = resolver.openFileDescriptor(target, "r")) {
                 if (file != null) {
@@ -92,11 +94,12 @@ final class LongScreenshot extends View {
                     BitmapFactory.decodeFileDescriptor(file.getFileDescriptor(), null, o);
                     width = o.outWidth; height = o.outHeight;
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception | OutOfMemoryError ignored) {}
             final int w = width, h = height;
             main.post(() -> {
                 if (request != generation) return;
-                        available = ViewerMotion.isLongPhoto(w, h, getWidth(), getHeight());
+                available = w <= 1_000_000 && h <= 1_000_000
+                        && ViewerMotion.isLongPhoto(w, h, getWidth(), getHeight());
                 if (available) {
                     imageW = w; imageH = h;
                     sample = ViewerMotion.tileSample(w, getWidth());
@@ -141,7 +144,7 @@ final class LongScreenshot extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (!available || getWidth() == 0) return;
+        if (released || !available || getWidth() == 0) return;
         float scale = getWidth() / (float) imageW;
         Bitmap placeholder = preview.get();
         if (placeholder != null) {
@@ -168,20 +171,15 @@ final class LongScreenshot extends View {
         Rect region = new Rect(0, top, imageW, Math.min(imageH, top + tileHeight));
         int downsample = sample;
         pending.add(index);
-        io.execute(() -> {
+        boolean accepted = submit(() -> {
             Bitmap bitmap = null;
-            try (ParcelFileDescriptor file = resolver.openFileDescriptor(target, "r")) {
-                if (file != null) {
-                    BitmapRegionDecoder reader = BitmapRegionDecoder.newInstance(file.getFileDescriptor(), false);
-                    if (reader != null) {
-                        try {
-                            BitmapFactory.Options options = new BitmapFactory.Options();
-                            options.inSampleSize = downsample;
-                            bitmap = reader.decodeRegion(region, options);
-                        } finally { reader.recycle(); }
-                    }
-                }
-            } catch (Exception ignored) {}
+            try {
+                bitmap = readTile(target, region, downsample);
+            } catch (OutOfMemoryError exhausted) {
+                tiles.evictAll();
+                try { bitmap = readTile(target, region, downsample * 2); }
+                catch (Exception | OutOfMemoryError ignored) {}
+            } catch (Exception ignored) { }
             Bitmap ready = bitmap;
             main.post(() -> {
                 if (request != generation) return;
@@ -201,10 +199,33 @@ final class LongScreenshot extends View {
                 }
             });
         });
+        if (!accepted) pending.remove(index);
+    }
+
+    private Bitmap readTile(Uri target, Rect region, int downsample) throws Exception {
+        try (ParcelFileDescriptor file = resolver.openFileDescriptor(target, "r")) {
+            if (file == null) return null;
+            BitmapRegionDecoder reader = BitmapRegionDecoder.newInstance(file.getFileDescriptor(), false);
+            if (reader == null) return null;
+            try {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = downsample;
+                return reader.decodeRegion(region, options);
+            } finally { reader.recycle(); }
+        }
+    }
+
+    private boolean submit(Runnable work) {
+        if (released) return false;
+        try {
+            io.execute(work);
+            return true;
+        } catch (RejectedExecutionException busyOrClosed) { return false; }
     }
 
     void release() {
         clear();
+        released = true;
         io.shutdownNow();
         main.removeCallbacksAndMessages(null);
     }

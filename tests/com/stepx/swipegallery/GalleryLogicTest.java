@@ -89,6 +89,17 @@ public final class GalleryLogicTest {
         eq(500, restored.size());
         eq(false, restored.mark("one-too-many"));
         eq(true, restored.mark("item-1"));
+        int[] starts = GalleryLogic.sectionStarts(rows);
+        eq("[0, 3, 5]", Arrays.toString(starts));
+        eq(0, GalleryLogic.startOfSection(starts, -1));
+        eq(3, GalleryLogic.startOfSection(starts, 1));
+        eq(5, GalleryLogic.startOfSection(starts, 10000));
+        eq(0, GalleryLogic.startOfSection(new int[0], 5));
+        eq(0, GalleryLogic.sectionAt(starts, 2));
+        eq(1, GalleryLogic.sectionAt(starts, 3));
+        eq(1, GalleryLogic.sectionAt(starts, 4));
+        eq(2, GalleryLogic.sectionAt(starts, 6));
+        eq(0, GalleryLogic.sectionAt(new int[0], 0));
         System.out.println("GalleryLogic: " + checks + " checks passed");
     }
 }

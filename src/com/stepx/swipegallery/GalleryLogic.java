@@ -42,6 +42,25 @@ final class GalleryLogic {
         return result;
     }
 
+    static int[] sectionStarts(List<Row> rows) {
+        int count = 0;
+        for (Row row : rows) if (row.isHeader()) count++;
+        int[] starts = new int[count];
+        int at = 0;
+        for (int i = 0; i < rows.size(); i++) if (rows.get(i).isHeader()) starts[at++] = i;
+        return starts;
+    }
+
+    static int startOfSection(int[] starts, int section) {
+        if (starts.length == 0) return 0;
+        return starts[Math.max(0, Math.min(starts.length - 1, section))];
+    }
+
+    static int sectionAt(int[] starts, int row) {
+        int i = java.util.Arrays.binarySearch(starts, row);
+        return i >= 0 ? i : Math.max(0, -i - 2);
+    }
+
     // Exact day if present; otherwise select the next older group, or the oldest.
     static int jumpRow(List<Row> rows, LocalDate requested) {
         int last = -1;

@@ -29,3 +29,4 @@ mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
 "$(dirname -- "$aapt")/d8" --release --min-api 30 --lib "$platform" --output "$work/dex" "${classes[@]}"
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.GalleryLogicTest
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerMotionTest
+java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerStabilityTest

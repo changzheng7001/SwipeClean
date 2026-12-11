@@ -30,6 +30,19 @@ final class ViewerMotion {
     }
 
     static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
+    // Keep the card center continuous even when cue hysteresis changes at diagonals.
+    static float verticalWeight(float x, float y) {
+        double ratio = Math.abs((double) y) / Math.max(1d, Math.abs((double) x));
+        float t = clamp((float) ((ratio - .80d) / .48d), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    static float decodeScale(int w, int h, int longest, int pixels) {
+        if (w <= 0 || h <= 0 || longest <= 0 || pixels <= 0) return 0f;
+        return (float) Math.min(1d, Math.min(longest / (double) Math.max(w, h),
+                Math.sqrt(pixels / ((double) w * h))));
+    }
+
     static float markEntry(float width) { return width * .82f; }
 
     static float markPull(float x, float y, float w, float h, float slop) {
