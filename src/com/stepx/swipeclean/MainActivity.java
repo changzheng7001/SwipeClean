@@ -10,6 +10,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -22,6 +24,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -93,6 +96,11 @@ public class MainActivity extends Activity {
     private int hintStyle;
     private ChromeLayout chromeLayout, editOriginal;
     private LayoutTray layoutTray;
+    private ToolDrag toolDrag;
+    private final android.graphics.Rect toolBounds = new android.graphics.Rect();
+    private int toolPointer = -1;
+    private float toolX, toolY;
+    private static final String CLEAN_COLOR = "#FFADBE", KEEP_COLOR = "#9AF2C7", LATER_COLOR = "#FFD75F";
     private Float livePinch;
     private boolean overviewTransition;
     private static final long OVERVIEW_MS = 370L;
@@ -220,6 +228,7 @@ public class MainActivity extends Activity {
         boardHost = new BoardHost(this, this::canOpenOverview, this::openOverview, this::showPinchScale);
         scene = new FrameLayout(this);
         FrameLayout root = scene;
+        boardHost.routeTouches(this::routeToolTouch);
         boardHost.addView(scene, new FrameLayout.LayoutParams(-1, -1));
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setClipChildren(false);
@@ -240,13 +249,13 @@ public class MainActivity extends Activity {
         flyLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         root.addView(flyLayer, new FrameLayout.LayoutParams(-1, -1));
 
-        trashHint = makeHint(R.drawable.ic_trash, "待清理", "#FFB8C5",
+        trashHint = makeHint(R.drawable.ic_trash, "清理", CLEAN_COLOR,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL, dp(105));
         root.addView(trashHint);
-        keepHint = makeHint(R.drawable.ic_keep, "保留", "#B9F4DE",
+        keepHint = makeHint(R.drawable.ic_keep, "保留", KEEP_COLOR,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, dp(124));
         root.addView(keepHint);
-        laterHint = makeHint(R.drawable.ic_later, "稍后", "#BBE4FF",
+        laterHint = makeHint(R.drawable.ic_later, "稍后", LATER_COLOR,
                 Gravity.LEFT | Gravity.CENTER_VERTICAL, dp(21));
         root.addView(laterHint);
         backHint = makeHint(R.drawable.ic_back, "撤回", "#DFE7FF",
@@ -264,7 +273,6 @@ public class MainActivity extends Activity {
 
         topTools = new LinearLayout(this);
         topTools.setOrientation(LinearLayout.VERTICAL);
-        linkDropTarget(topTools, ChromeLayout.TOP);
         headerFrost = glassChrome(topTools);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         root.addView(topTools, tlp);
@@ -273,7 +281,6 @@ public class MainActivity extends Activity {
         bottomChrome.setOrientation(LinearLayout.VERTICAL);
         bottomTools = new LinearLayout(this);
         bottomTools.setOrientation(LinearLayout.VERTICAL);
-        linkDropTarget(bottomTools, ChromeLayout.BOTTOM);
         footerFrost = glassChrome(bottomTools);
         LinearLayout.LayoutParams low = new LinearLayout.LayoutParams(-1, -2);
         low.bottomMargin = dp(6);
@@ -336,55 +343,47 @@ public class MainActivity extends Activity {
         shelf.removeAllViews();
         List<String> order = chromeLayout.row(zone);
         shelf.setVisibility(order.isEmpty() && editOriginal == null ? View.GONE : View.VISIBLE);
-        shelf.setMinimumHeight(editOriginal != null ? dp(48) : 0);
+        shelf.setMinimumHeight(editOriginal != null ? dp(54) : 0);
         int rows = (order.size() + 4) / 5;
         for (int group = 0; group < rows; group++) {
             int from = group * order.size() / rows;
             int to = (group + 1) * order.size() / rows;
             LinearLayout row = toolRow();
-            boolean tall = false;
             for (int i = from; i < to; i++) {
                 String key = order.get(i);
                 View button;
                 switch (key) {
-                    case ChromeLayout.UNDO: button = iconControl(R.drawable.ic_back, "撤回上一张", this::undoLast); break;
-                    case ChromeLayout.BOARD: button = iconControl(R.drawable.ic_overview, "四堆总览", this::openOverview); break;
-                    case ChromeLayout.REVIEW: button = iconControl(R.drawable.ic_review, "复核待清理", this::openReview); break;
+                    case ChromeLayout.UNDO: button = toolControl(key, "撤回", "#FFFFFF", this::undoLast); break;
+                    case ChromeLayout.BOARD: button = toolControl(key, "总览", "#FFFFFF", this::openOverview); break;
+                    case ChromeLayout.REVIEW: button = toolControl(key, "复核", "#FFFFFF", this::openReview); break;
                     case ChromeLayout.FRAME:
-                        fitControl = iconControl(R.drawable.ic_frame, "", this::togglePhotoFit);
-                        button = fitControl;
-                        break;
+                        fitControl = toolControl(key, "取景", "#FFFFFF", this::togglePhotoFit);
+                        button = fitControl; break;
                     case ChromeLayout.FILTER:
-                        counter = label("", 14, "#FFFFFF");
-                        counter.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                        counter.setSingleLine();
-                        counter.setGravity(Gravity.CENTER);
-                        tintText(counter);
-                        counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
-                        counter.setFocusable(true);
-                        counter.setOnClickListener(v -> { if (editOriginal == null) openFilter(); });
-                        locationControl = counter;
-                        button = counter;
+                        button = toolControl(key, "筛选", "#FFFFFF", this::openFilter);
+                        counter = (TextView) button.getTag();
+                        locationControl = button;
                         break;
                     case ChromeLayout.TRASH_STAT:
-                        statsReview = stat(R.drawable.ic_trash, "清理", "#FFFFFF", () -> commit(true));
-                        button = statsReview; tall = true; break;
+                        statsReview = toolControl(key, "清理", CLEAN_COLOR, () -> commit(true));
+                        button = statsReview; break;
                     case ChromeLayout.KEEP_STAT:
-                        statsKeep = stat(R.drawable.ic_keep, "保留", "#FFFFFF", () -> commit(false));
-                        button = statsKeep; tall = true; break;
+                        statsKeep = toolControl(key, "保留", KEEP_COLOR, () -> commit(false));
+                        button = statsKeep; break;
                     case ChromeLayout.LATER_STAT:
-                        statsLater = stat(R.drawable.ic_later, "稍后", "#FFFFFF", this::commitLater);
-                        button = statsLater; tall = true; break;
-                    default: button = iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings);
+                        statsLater = toolControl(key, "稍后", LATER_COLOR, this::commitLater);
+                        button = statsLater; break;
+                    default: button = toolControl(key, "设置", "#FFFFFF", this::openSettings);
                 }
                 button.setTag(R.id.chrome_drag_key, key);
                 button.setOnLongClickListener(v -> {
+                    if (livePinch != null) showPinchScale(1.0);
                     beginLiveEdit();
                     return startToolDrag(v, key);
                 });
                 row.addView(button, new LinearLayout.LayoutParams(0, -1, key.equals(ChromeLayout.FILTER) ? 1.35f : 1f));
             }
-            shelf.addView(row, new LinearLayout.LayoutParams(-1, dp(tall ? 58 : 48)));
+            shelf.addView(row, new LinearLayout.LayoutParams(-1, dp(54)));
         }
     }
 
@@ -398,7 +397,7 @@ public class MainActivity extends Activity {
         editOriginal = new ChromeLayout(chromeLayout.save());
         for (LinearLayout shelf : new LinearLayout[]{topTools, bottomTools}) {
             shelf.setVisibility(View.VISIBLE);
-            shelf.setMinimumHeight(dp(48));
+            shelf.setMinimumHeight(dp(54));
         }
         layoutTray = new LayoutTray(this, this::startToolDrag,
                 key -> moveTool(key, ChromeLayout.BOTTOM, null),
@@ -411,18 +410,13 @@ public class MainActivity extends Activity {
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         dock.setMargins(dp(14), 0, dp(14), dp(135) + safeBottom);
         boardHost.addView(layoutTray, dock);
-        layoutTray.setOnDragListener((v, event) -> {
-            String key = dragKey(event);
-            if (key == null || key.equals(ChromeLayout.SETTINGS)) return false;
-            if (event.getAction() == android.view.DragEvent.ACTION_DROP) moveTool(key, ChromeLayout.HIDDEN, null);
-            return true;
-        });
         syncLayoutTray();
         boardHost.post(this::positionLayoutTray);
     }
 
     private void finishEdit(boolean save) {
         if (editOriginal == null) return;
+        if (toolDrag != null) endToolDrag(false);
         if (save) prefs.edit().putString("tools_layout", chromeLayout.save()).apply();
         else chromeLayout = editOriginal;
         editOriginal = null;
@@ -435,74 +429,220 @@ public class MainActivity extends Activity {
         if (layoutTray != null) layoutTray.render(chromeLayout.row(ChromeLayout.HIDDEN));
     }
 
-    private static final class ToolToken {
-        final String key;
-        ToolToken(String key) { this.key = key; }
+    private Rect bounds(View v, Rect reuse) {
+        v.getDrawingRect(reuse);
+        boardHost.offsetDescendantRectToMyCoords(v, reuse);
+        return reuse;
+    }
+
+    private boolean routeToolTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (toolDrag != null) endToolDrag(false);
+            toolPointer = event.getPointerId(0);
+        }
+        int at = event.findPointerIndex(toolPointer);
+        if (at >= 0) {
+            toolX = event.getX(at);
+            toolY = event.getY(at);
+        }
+        if (toolDrag == null) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN
+                    || (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == toolPointer)) toolPointer = -1;
+            return false;
+        }
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN || at < 0) {
+            toolPointer = -1;
+            endToolDrag(false);
+        } else {
+            toolDrag.aim(toolX, toolY);
+            if (action == MotionEvent.ACTION_UP) {
+                toolPointer = -1;
+                endToolDrag(true);
+            }
+        }
+        return true;
     }
 
     private boolean startToolDrag(View source, String key) {
-        return source.startDragAndDrop(android.content.ClipData.newPlainText("SwipeClean", key),
-                new View.DragShadowBuilder(source), new ToolToken(key), 0);
+        // Accessibility long-click can open the editor without a physical touch stream.
+        if (toolPointer < 0 || toolDrag != null) return true;
+        toolDrag = new ToolDrag(source, key);
+        boardHost.addView(toolDrag, new FrameLayout.LayoutParams(-1, -1));
+        toolDrag.aim(toolX, toolY);
+        toolDrag.animate().alpha(1f).setDuration(110L).start();
+        return true;
     }
 
-    private String dragKey(android.view.DragEvent event) {
-        Object token = event.getLocalState();
-        return editOriginal != null && token instanceof ToolToken ? ((ToolToken) token).key : null;
+    private void endToolDrag(boolean accept) {
+        ToolDrag drag = toolDrag;
+        if (drag == null) return;
+        toolDrag = null;
+        drag.source.setAlpha(1f);
+        boardHost.removeView(drag);
+        if (accept && drag.zone >= 0) {
+            if (hapticsEnabled) boardHost.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            LayoutTray session = layoutTray;
+            scene.post(() -> {
+                if (layoutTray != session || editOriginal == null) return;
+                moveTool(drag.key, drag.zone, drag.slot == null ? null : drag.slot.before);
+                if (drag.zone != ChromeLayout.HIDDEN) animateToolLanding(drag);
+            });
+        }
+    }
+
+    private void animateToolLanding(ToolDrag drag) {
+        LinearLayout shelf = drag.zone == ChromeLayout.TOP ? topTools : bottomTools;
+        shelf.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+          @Override public boolean onPreDraw() {
+            ViewTreeObserver current = shelf.getViewTreeObserver();
+            if (current.isAlive()) current.removeOnPreDrawListener(this);
+            if (editOriginal == null || toolDrag != null) return true;
+            // Keys use a keyed tag, so find the matching slot in the rebuilt toolbar.
+            for (int r = 0; r < shelf.getChildCount(); r++) {
+                LinearLayout row = (LinearLayout) shelf.getChildAt(r);
+                for (int n = 0; n < row.getChildCount(); n++) {
+                    View child = row.getChildAt(n);
+                    if (!drag.key.equals(child.getTag(R.id.chrome_drag_key)) || child.getWidth() < 1) continue;
+                    Rect dst = bounds(child, new Rect());
+                    child.setTranslationX(Math.max(-dp(34), Math.min(dp(34), drag.x - dst.exactCenterX())));
+                    child.setTranslationY(Math.max(-dp(28), Math.min(dp(28), drag.y - dp(27) - dst.exactCenterY())));
+                    child.setAlpha(.62f);
+                    child.animate().translationX(0).translationY(0).alpha(1f).setDuration(180L)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                    return true;
+                }
+            }
+            return true;
+          }
+        });
     }
 
     private void moveTool(String key, int zone, String before) {
         if (editOriginal == null) return;
+        String prior = chromeLayout.save();
         chromeLayout.move(key, zone, before);
-        // Do not replace the drag's original Views until the drop event has returned.
-        scene.post(() -> {
-            if (editOriginal == null) return;
-            renderToolbars();
-            syncLayoutTray();
-        });
+        if (prior.equals(chromeLayout.save())) return;
+        renderToolbars();
+        syncLayoutTray();
+        guideEvent(GuideProgress.LAYOUT);
     }
 
-    private void linkDropTarget(LinearLayout shelf, int zone) {
-        shelf.setOnDragListener((v, event) -> {
-            String key = dragKey(event);
-            if (key == null) return false;
-            switch (event.getAction()) {
-                case android.view.DragEvent.ACTION_DRAG_ENTERED: shelf.setAlpha(.78f); return true;
-                case android.view.DragEvent.ACTION_DRAG_EXITED:
-                case android.view.DragEvent.ACTION_DRAG_ENDED: shelf.setAlpha(1f); return true;
-                case android.view.DragEvent.ACTION_DROP:
-                    shelf.setAlpha(1f);
-                    String before = null;
-                    for (int r = 0; r < shelf.getChildCount(); r++) {
-                        if (!(shelf.getChildAt(r) instanceof LinearLayout)) continue;
-                        LinearLayout row = (LinearLayout) shelf.getChildAt(r);
-                        boolean last = r == shelf.getChildCount() - 1;
-                        if (event.getY() >= row.getBottom() && !last) continue;
-                        for (int i = 0; i < row.getChildCount(); i++) {
-                            View other = row.getChildAt(i);
-                            String id = (String) other.getTag(R.id.chrome_drag_key);
-                            if (id != null && !id.equals(key)
-                                    && event.getX() - row.getLeft() < (other.getLeft() + other.getRight()) / 2f) {
-                                before = id;
-                                break;
-                            }
-                        }
-                        if (before == null && !last) {
-                            LinearLayout next = (LinearLayout) shelf.getChildAt(r + 1);
-                            if (next.getChildCount() != 0) before = (String) next.getChildAt(0).getTag(R.id.chrome_drag_key);
-                        }
-                        break;
-                    }
-                    moveTool(key, zone, before);
-                    return true;
-                default: return true;
+    private LinearLayout shelfAt(float x, float y) {
+        LinearLayout winner = null;
+        float best = Float.MAX_VALUE;
+        for (LinearLayout shelf : new LinearLayout[]{topTools, bottomTools}) {
+            bounds(shelf, toolBounds);
+            if (x < toolBounds.left - dp(16) || x > toolBounds.right + dp(16)
+                    || y < toolBounds.top - dp(22) || y > toolBounds.bottom + dp(22)) continue;
+            float distance = Math.abs(y - toolBounds.exactCenterY());
+            if (distance < best) { best = distance; winner = shelf; }
+        }
+        return winner;
+    }
+
+    private final class ToolDrag extends View {
+        final View source;
+        final String key, title;
+        final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.drawable.Drawable tile = Glass.contrast(getResources().getDisplayMetrics().density, 18);
+        final android.graphics.drawable.Drawable icon;
+        final android.graphics.RectF glow = new android.graphics.RectF();
+        int zone = -1;
+        ToolDrop.Slot slot;
+        float x, y;
+
+        ToolDrag(View source, String key) {
+            super(MainActivity.this);
+            this.source = source;
+            this.key = key;
+            title = ChromeLayout.label(key);
+            icon = getDrawable(toolIcon(key)).mutate();
+            icon.setTint(Color.parseColor(toolColor(key)));
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            source.setAlpha(.32f);
+            setAlpha(.7f);
+        }
+
+        void aim(float x, float y) {
+            this.x = x;
+            this.y = y;
+            slot = null;
+            zone = -1;
+            glow.setEmpty();
+            if (layoutTray != null && !ChromeLayout.SETTINGS.equals(key)) {
+                bounds(layoutTray, toolBounds);
+                if (toolBounds.contains((int) x, (int) y)) {
+                    zone = ChromeLayout.HIDDEN;
+                    glow.set(toolBounds);
+                    invalidate();
+                    return;
+                }
             }
-        });
+            LinearLayout shelf = shelfAt(x, y);
+            if (shelf != null) {
+                zone = shelf == topTools ? ChromeLayout.TOP : ChromeLayout.BOTTOM;
+                bounds(shelf, toolBounds);
+                glow.set(toolBounds);
+                List<ToolDrop.Row> rows = new ArrayList<>();
+                for (int r = 0; r < shelf.getChildCount(); r++) {
+                    if (!(shelf.getChildAt(r) instanceof LinearLayout)) continue;
+                    LinearLayout row = (LinearLayout) shelf.getChildAt(r);
+                    Rect rect = bounds(row, new Rect());
+                    List<String> keys = new ArrayList<>();
+                    float[] lefts = new float[row.getChildCount()], centers = new float[row.getChildCount()];
+                    int i = 0;
+                    for (int j = 0; j < row.getChildCount(); j++) {
+                        View child = row.getChildAt(j);
+                        Object id = child.getTag(R.id.chrome_drag_key);
+                        if (!(id instanceof String)) continue;
+                        keys.add((String) id);
+                        bounds(child, toolBounds);
+                        lefts[i] = toolBounds.left;
+                        centers[i++] = toolBounds.exactCenterX();
+                    }
+                    rows.add(new ToolDrop.Row(rect.top, rect.bottom, rect.right - dp(4), keys, lefts, centers));
+                }
+                if (rows.isEmpty()) rows.add(new ToolDrop.Row(glow.top, glow.bottom, glow.left + dp(10),
+                        java.util.Collections.emptyList(), new float[0], new float[0]));
+                slot = ToolDrop.at(rows, key, x, y);
+            }
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (!glow.isEmpty()) {
+                paint.setColor(0x284FDECE);
+                canvas.drawRoundRect(glow, dp(17), dp(17), paint);
+                paint.setColor(0xFF99F4E0);
+                paint.setStrokeWidth(dp(3));
+                paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                if (slot != null) canvas.drawLine(slot.x, slot.top + dp(7), slot.x, slot.bottom - dp(7), paint);
+                else {
+                    paint.setStyle(android.graphics.Paint.Style.STROKE);
+                    canvas.drawRoundRect(glow, dp(17), dp(17), paint);
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                }
+            }
+            int half = dp(39), height = dp(54);
+            int left = Math.max(dp(3), Math.min(getWidth() - 2 * half - dp(3), Math.round(x) - half));
+            int top = Math.max(dp(3), Math.min(getHeight() - height - dp(3), Math.round(y) - dp(60)));
+            tile.setBounds(left, top, left + 2 * half, top + height);
+            tile.draw(canvas);
+            int center = left + half;
+            icon.setBounds(center - dp(10), top + dp(7), center + dp(10), top + dp(27));
+            icon.draw(canvas);
+            paint.setColor(Color.parseColor(toolColor(key)));
+            paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+            paint.setTextSize(13 * getResources().getDisplayMetrics().scaledDensity);
+            canvas.drawText(title, center, top + dp(44), paint);
+        }
     }
 
     private void positionLayoutTray() {
         if (layoutTray == null || bottomChrome == null) return;
         FrameLayout.LayoutParams dock = (FrameLayout.LayoutParams) layoutTray.getLayoutParams();
-        int desired = safeBottom + bottomChrome.getHeight() + dp(17);
+        int desired = safeBottom + bottomChrome.getHeight() + dp(25);
         if (dock.bottomMargin == desired) return;
         dock.bottomMargin = desired;
         layoutTray.setLayoutParams(dock);
@@ -510,6 +650,7 @@ public class MainActivity extends Activity {
 
     private void updateDeckBounds() {
         positionLayoutTray();
+        positionTutorial();
         if (scene == null || cardHost == null || topTools == null || bottomChrome == null) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) cardHost.getLayoutParams();
         int left = insetDeck ? safeLeft + dp(12) : 0;
@@ -568,19 +709,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    private View iconControl(int resource, String description, Runnable tap) {
-        android.widget.ImageButton view = new android.widget.ImageButton(this);
-        view.setImageResource(resource);
-        view.setColorFilter(Color.WHITE);
-        view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        view.setPadding(dp(11), dp(10), dp(11), dp(10));
-        view.setContentDescription(description);
-        view.setFocusable(true);
-        view.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 22));
-        view.setOnClickListener(v -> { if (editOriginal == null) tap.run(); });
-        return view;
-    }
-
     private View hairline() {
         View line = new View(this);
         GradientDrawable fade = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -589,36 +717,55 @@ public class MainActivity extends Activity {
         return line;
     }
 
-    private View stat(int resource, String title, String color, Runnable tap) {
-        LinearLayout section = new LinearLayout(this);
-        section.setOrientation(LinearLayout.VERTICAL);
-        section.setGravity(Gravity.CENTER);
-        section.setFocusable(true);
-        section.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 22));
-        section.setOnClickListener(v -> { if (editOriginal == null) tap.run(); });
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER);
-        ImageView symbol = new ImageView(this);
-        symbol.setImageResource(resource);
-        symbol.setColorFilter(0xFFFFFFFF);
-        line.addView(symbol, new LinearLayout.LayoutParams(dp(14), dp(14)));
-        TextView caption = label(title, 11, "#FFFFFF");
-        caption.setPadding(dp(4), 0, 0, 0);
-        caption.setSingleLine();
-        tintText(caption);
-        line.addView(caption);
-        section.addView(line);
+    private static int toolIcon(String key) {
+        switch (key) {
+            case ChromeLayout.UNDO: return R.drawable.ic_back;
+            case ChromeLayout.BOARD: return R.drawable.ic_overview;
+            case ChromeLayout.REVIEW: return R.drawable.ic_review;
+            case ChromeLayout.FRAME: return R.drawable.ic_frame;
+            case ChromeLayout.FILTER: return R.drawable.ic_filter;
+            case ChromeLayout.TRASH_STAT: return R.drawable.ic_trash;
+            case ChromeLayout.KEEP_STAT: return R.drawable.ic_keep;
+            case ChromeLayout.LATER_STAT: return R.drawable.ic_later;
+            default: return R.drawable.ic_settings;
+        }
+    }
 
-        TextView count = label("0", 17, "#F5FAFF");
-        count.setGravity(Gravity.CENTER);
-        count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        count.setSingleLine();
-        tintText(count);
-        section.addView(count);
-        section.setTag(count);
-        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return section;
+    private static String toolColor(String key) {
+        if (ChromeLayout.TRASH_STAT.equals(key)) return CLEAN_COLOR;
+        if (ChromeLayout.KEEP_STAT.equals(key)) return KEEP_COLOR;
+        if (ChromeLayout.LATER_STAT.equals(key)) return LATER_COLOR;
+        return "#FFFFFF";
+    }
+
+    private View toolControl(String key, String title, String color, Runnable tap) {
+        LinearLayout button = new LinearLayout(this);
+        button.setOrientation(LinearLayout.VERTICAL);
+        button.setGravity(Gravity.CENTER);
+        button.setContentDescription(title);
+        button.setFocusable(true);
+        float density = getResources().getDisplayMetrics().density;
+        int accent = Color.parseColor(color);
+        button.setBackground(ChromeLayout.isStat(key) ? Glass.tintedTouch(density, 21, accent)
+                : Glass.touch(density, 21));
+        button.setOnClickListener(v -> { if (editOriginal == null) tap.run(); });
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(toolIcon(key));
+        icon.setColorFilter(accent);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        button.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        TextView caption = label(ChromeLayout.isStat(key) ? title + " 0" : title, 12, color);
+        caption.setGravity(Gravity.CENTER);
+        caption.setSingleLine(true);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        caption.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tintText(caption);
+        caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(-1, -2);
+        text.topMargin = dp(3);
+        button.addView(caption, text);
+        button.setTag(caption);
+        return button;
     }
 
     private void tintText(TextView text) {
@@ -636,6 +783,7 @@ public class MainActivity extends Activity {
         headerFrost.setComplete(insetDeck);
         footerFrost.setComplete(insetDeck);
         updateFitControl();
+        guideEvent(GuideProgress.FRAME);
         Toast.makeText(this, insetDeck ? "留边布局：照片在控件之间" : "铺满布局：照片延伸到屏幕边缘",
                 Toast.LENGTH_SHORT).show();
     }
@@ -668,7 +816,7 @@ public class MainActivity extends Activity {
         if (counter == null || locationControl == null) return;
         String position = queue.isEmpty() ? scopeText
                 : Math.min(index + 1, queue.size()) + "  /  " + queue.size();
-        counter.setText(position);
+        counter.setText(queue.isEmpty() ? "筛选" : position);
         locationControl.setContentDescription("筛选照片，" + scopeText + "，" + position);
     }
 
@@ -707,7 +855,7 @@ public class MainActivity extends Activity {
     private void renderCount(View stat, int value) {
         if (stat == null) return;
         TextView text = (TextView) stat.getTag();
-        String change = String.valueOf(value);
+        String change = ChromeLayout.label((String) stat.getTag(R.id.chrome_drag_key)) + " " + value;
         if (change.contentEquals(text.getText())) return;
         text.setText(change);
         text.animate().cancel();
@@ -850,7 +998,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "保留堆已归零，原图没改动", Toast.LENGTH_SHORT).show();
         }));
 
-        LinearLayout support = settingSection(box, "04  帮助与项目", "练习只用示例牌，不访问相册。");
+        LinearLayout support = settingSection(box, "04  帮助与项目", "在真实界面练习，不要求删除照片。");
         support.addView(makeAction("重新观看分步教程", "#C6E8FB", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             openTutorial();
@@ -1429,6 +1577,7 @@ public class MainActivity extends Activity {
         });
 
         dialog.show();
+        guideEvent(GuideProgress.FILTER);
     }
 
     private TextView makeChip(String text) {
@@ -1908,7 +2057,7 @@ public class MainActivity extends Activity {
             switch (side) {
                 case UP: axis = GradientDrawable.Orientation.TOP_BOTTOM; color = 0xD8F65E79; break;
                 case DOWN: axis = GradientDrawable.Orientation.BOTTOM_TOP; color = 0xD453DAA6; break;
-                case LEFT: axis = GradientDrawable.Orientation.LEFT_RIGHT; color = 0xD867B5ED; break;
+                case LEFT: axis = GradientDrawable.Orientation.LEFT_RIGHT; color = 0xD8FFC333; break;
                 default: axis = GradientDrawable.Orientation.RIGHT_LEFT; color = 0xC88DABFF;
             }
             edgeCue.setBackground(new GradientDrawable(axis,
@@ -2121,6 +2270,7 @@ public class MainActivity extends Activity {
             if (index >= queue.size()) showDone();
             refreshOverview();
         }, this::requestTrash);
+        guideEvent(GuideProgress.REVIEW);
     }
 
     private void loadReviewPreview(Item item, ImageView view, int maxSide) {
@@ -2458,8 +2608,17 @@ public class MainActivity extends Activity {
             tutorial = null;
         });
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        position.setMargins(dp(18), safeTop + dp(68), dp(18), 0);
         boardHost.addView(tutorial, position);
+        positionTutorial();
+    }
+
+    private void positionTutorial() {
+        if (tutorial == null || topTools == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tutorial.getLayoutParams();
+        int top = Math.max(safeTop + dp(59), topTools.getBottom() + dp(9));
+        if (lp.topMargin == top && lp.leftMargin == dp(14)) return;
+        lp.setMargins(dp(14), top, dp(14), 0);
+        tutorial.setLayoutParams(lp);
     }
 
     private void guideEvent(String event) {

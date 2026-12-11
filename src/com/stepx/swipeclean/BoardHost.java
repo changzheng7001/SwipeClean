@@ -10,7 +10,12 @@ final class BoardHost extends FrameLayout {
     private final BooleanSupplier canOpen;
     private final Runnable open;
     private final java.util.function.DoubleConsumer shrink;
+    interface TouchRouter { boolean route(MotionEvent event); }
+    private TouchRouter touchRouter;
+    private boolean routing;
     private float startingSpan;
+
+    void routeTouches(TouchRouter router) { touchRouter = router; }
     private boolean swallow, shrinking;
 
     BoardHost(Context context, BooleanSupplier canOpen, Runnable open, java.util.function.DoubleConsumer shrink) {
@@ -27,6 +32,21 @@ final class BoardHost extends FrameLayout {
             swallow = false;
             shrinking = false;
             startingSpan = 0f;
+        }
+        if (action == MotionEvent.ACTION_DOWN) routing = false;
+        if (touchRouter != null && touchRouter.route(event)) {
+            if (!routing) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            routing = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
+            return true;
+        }
+        if (routing) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) routing = false;
+            return true;
         }
         if (swallow) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) swallow = false;

@@ -29,7 +29,7 @@ final class LayoutTray extends LinearLayout {
         setClickable(true);
 
         TextView instructions = new TextView(activity);
-        instructions.setText("正编辑布局 · 把按钮拖到主界面顶部或底部。拖到此面板可隐藏。");
+        instructions.setText("长按可拖动。把按钮放到亮线处；拖入这里可隐藏（设置除外）。");
         instructions.setTextColor(0xFFFFFDFF);
         instructions.setTextSize(13);
         instructions.setPadding(dp(3), 0, dp(3), dp(5));

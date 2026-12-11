@@ -131,7 +131,35 @@ final class DeckAndCalendarTest {
         check(guide.observe(GuideProgress.UNDO) && guide.observe(GuideProgress.KEEP)
                 && guide.observe(GuideProgress.LATER), "real deck actions advance in succession");
         check(guide.observe(GuideProgress.OVERVIEW) && !guide.complete(), "return from board still required");
-        check(guide.observe(GuideProgress.BACK) && guide.complete(), "board return completes guide");
+        check(!guide.observe(GuideProgress.BACK), "help requires review before return");
+        check(guide.observe(GuideProgress.REVIEW) && guide.observe(GuideProgress.BACK), "open actual review and return");
+        check(guide.observe(GuideProgress.FILTER) && guide.observe(GuideProgress.FRAME), "filter and framing learned");
+        check(guide.observe(GuideProgress.LAYOUT) && !guide.complete(), "a real drop opens last page");
+        check(guide.skip() && guide.complete() && !guide.skip(), "finish the notes; completion is idempotent");
+        GuideProgress cannotPerform = new GuideProgress();
+        check(cannotPerform.skip() && cannotPerform.step().equals(GuideProgress.UNDO), "a user may skip an unavailable gesture");
+
+        java.util.List<ToolDrop.Row> tools = java.util.Arrays.asList(
+                new ToolDrop.Row(5, 55, 300, java.util.Arrays.asList("undo", "frame", "settings"),
+                        new float[]{0, 100, 200}, new float[]{50, 150, 250}),
+                new ToolDrop.Row(60, 110, 300, java.util.Arrays.asList("trash_stat", "later_stat"),
+                        new float[]{0, 150}, new float[]{75, 225}));
+        check("frame".equals(ToolDrop.at(tools, "undo", 25, 30).before), "the dragged button is not an insertion anchor");
+        ToolDrop.Slot between = ToolDrop.at(tools, "undo", 285, 54);
+        check("trash_stat".equals(between.before) && between.x == 300 && between.top == 5, "top row's end inserts at the boundary");
+        check("later_stat".equals(ToolDrop.at(tools, "trash_stat", 95, 61).before), "second row respects visual position");
+        check(ToolDrop.at(tools, "frame", 285, 114).before == null, "right of last row appends at bottom");
+        check(ToolDrop.at(java.util.Collections.singletonList(new ToolDrop.Row(0, 54, 11,
+                java.util.Collections.emptyList(), new float[0], new float[0])), "undo", 2, 27).before == null,
+                "an empty visible shelf has a valid insert point");
+        ChromeLayout reverted = new ChromeLayout(null);
+        String original = reverted.save();
+        reverted.move(ChromeLayout.SETTINGS, ChromeLayout.HIDDEN, null);
+        check(original.equals(reverted.save()), "Settings cannot be hidden from edit tray");
+        reverted.move(ChromeLayout.LATER_STAT, ChromeLayout.TOP, ChromeLayout.FILTER);
+        check(reverted.row(ChromeLayout.TOP).indexOf(ChromeLayout.LATER_STAT)
+                == reverted.row(ChromeLayout.TOP).indexOf(ChromeLayout.FILTER) - 1,
+                "dropping into another shelf preserves the insertion order");
         check(!guide.observe(GuideProgress.BACK), "completion idempotent");
         check(ChromeLayout.label(ChromeLayout.TRASH_STAT).equals("清理")
                 && ChromeLayout.label(ChromeLayout.KEEP_STAT).equals("保留"), "consistent visible stat names");

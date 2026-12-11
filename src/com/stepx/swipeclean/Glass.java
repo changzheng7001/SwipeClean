@@ -52,6 +52,15 @@ final class Glass {
         return new RippleDrawable(ColorStateList.valueOf(0x46D8F5FF), null, mask);
     }
 
+    static Drawable tintedTouch(float density, int radius, int color) {
+        int rgb = color & 0x00FFFFFF;
+        GradientDrawable body = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{rgb | 0x33_000000, rgb | 0x13_000000});
+        body.setCornerRadius(density * radius);
+        body.setStroke(Math.max(1, Math.round(density)), rgb | 0x47_000000);
+        return new RippleDrawable(ColorStateList.valueOf(rgb | 0x60_000000), body, null);
+    }
+
     static Drawable button(float density, int radius) {
         return new RippleDrawable(ColorStateList.valueOf(0x49E4FBFF), panel(density, radius, false), null);
     }

@@ -19,7 +19,7 @@ import android.view.View;
 /** A lightweight, read-only canvas. Cards and photos are never moved by overview gestures. */
 final class BoardView extends View {
     private static final String[] NAMES = {"正在查看", "待清理", "保留", "稍后", "待递入"};
-    private static final int[] COLORS = {0xFFC7F8EE, 0xFFFFB7CF, 0xFFB7F1D8, 0xFFFDDBB0, 0xFFBBCDFF};
+    private static final int[] COLORS = {0xFFC7F8EE, 0xFFFFADBE, 0xFF9AF2C7, 0xFFFFD75F, 0xFFBBCDFF};
     private final RectF rect = new RectF();
     private final Rect src = new Rect();
     private final Path clip = new Path();
