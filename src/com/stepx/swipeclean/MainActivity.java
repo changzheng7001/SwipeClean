@@ -95,7 +95,15 @@ public class MainActivity extends Activity {
     };
     private final ExecutorService pool_exec = Executors.newSingleThreadExecutor();
     private final ExecutorService previewExecutor = Executors.newFixedThreadPool(2);
-    private boolean enterFromRight;
+    private DeckMotion.Direction entrySide = DeckMotion.Direction.NONE;
+    private final java.util.Map<String, DeckMotion.Direction> pileOrigins = new java.util.HashMap<>();
+    private boolean awaitingEntry;
+    private BoardHost boardHost;
+    private FrameLayout scene;
+    private BoardView overview;
+    private FrameLayout overviewLayer;
+    private int overviewGeneration;
+    private Tutorial tutorial;
     private DeckMotion motion;
     private boolean dragging;
     private float downY, downX;
@@ -123,7 +131,7 @@ public class MainActivity extends Activity {
             if (pending != null) pendingTrash = pending;
         }
         buildUi();
-        if (b == null && !prefs.getBoolean("tutorial_v1_done", false)) {
+        if (b == null && !prefs.getBoolean("tutorial_v2_done", false)) {
             getWindow().getDecorView().post(() -> {
                 if (!isFinishing() && !isDestroyed()) openTutorial();
             });
@@ -138,6 +146,7 @@ public class MainActivity extends Activity {
             accessMode = mode;
             if (mode != 0) loadImages();
             else {
+                closeOverview();
                 loadGeneration++;
                 loadingLibrary = false;
                 cache.evictAll();
@@ -169,7 +178,10 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
+        boardHost = new BoardHost(this, this::canOpenOverview, this::openOverview);
+        scene = new FrameLayout(this);
+        FrameLayout root = scene;
+        boardHost.addView(scene, new FrameLayout.LayoutParams(-1, -1));
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setClipChildren(false);
         root.setClipToPadding(false);
@@ -254,13 +266,14 @@ public class MainActivity extends Activity {
         controls.addView(actions);
         LinearLayout secondary = new LinearLayout(this);
         reviewButton = addDeckAction(secondary, "复核待清理", "#EFF7FF", this::openReview);
+        addDeckAction(secondary, "总览", "#C6F3EE", this::openOverview);
         addDeckAction(secondary, "→ 撤回", "#D6E5FF", this::undoLast);
         controls.addView(secondary);
         FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         footer.setMargins(dp(12), 0, dp(12), dp(8));
         root.addView(controls, footer);
 
-        setContentView(root);
+        setContentView(boardHost);
         android.view.Window win = getWindow();
         win.setStatusBarColor(Color.TRANSPARENT);
         win.setNavigationBarColor(Color.TRANSPARENT);
@@ -397,9 +410,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 34 && accessMode == 1) {
             box.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
         }
-        if (accessMode != 0) box.addView(makeAction("刷新相册和稍后", "#BFD2FF", () -> {
+        if (accessMode != 0) box.addView(makeAction("刷新相册 · 清空稍后", "#BFD2FF", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
-            loadImages();
+            loadImages(true);
         }));
         box.addView(settingLabel("保留记录"));
         android.widget.Switch keepSwitch = new android.widget.Switch(this);
@@ -412,16 +425,17 @@ public class MainActivity extends Activity {
             if (photoAccess() != 0) applyFilter();
         });
         box.addView(keepSwitch);
-        TextView hid = settingLine("已设为不再出现：" + keptHidden.size() + " 张（点这里清空）");
-        hid.setTextColor(Color.parseColor("#7FD1FF"));
-        hid.setOnClickListener(v -> {
+        TextView hiddenSummary = settingLine("设为不再出现：" + keptHidden.size() + " 张");
+        box.addView(hiddenSummary);
+        box.addView(makeAction("清空保留记录", "#BFD2FF", () -> {
+            kept.clear();
             keptHidden.clear();
-            prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>()).apply();
-            hid.setText("已设为不再出现：0 张（点这里清空）");
+            prefs.edit().remove("kept_hidden").apply();
+            hiddenSummary.setText("设为不再出现：0 张");
             applyFilter();
-            Toast.makeText(this, "已清空，保留过的图会重新出现", Toast.LENGTH_SHORT).show();
-        });
-        box.addView(hid);
+            updateSessionUi();
+            Toast.makeText(this, "保留堆已归零，原图没改动", Toast.LENGTH_SHORT).show();
+        }));
 
         box.addView(settingLabel("帮助"));
         box.addView(makeAction("重新观看分步教程", "#C6E8FB", () -> {
@@ -604,12 +618,14 @@ public class MainActivity extends Activity {
     }
 
     private void loadImages() {
+        loadImages(false);
+    }
+
+    private void loadImages(boolean clearLater) {
         if (loadingLibrary) return;
         loadingLibrary = true;
         final int request = ++loadGeneration;
-        final boolean replaying = inLater;
-        java.util.Set<String> saved = new java.util.HashSet<>();
-        for (Item item : kept) saved.add(item.key);
+        final boolean replaying = inLater && !clearLater;
         resetDeck();
         cache.evictAll();
         cardHost.setVisibility(View.INVISIBLE);
@@ -623,10 +639,17 @@ public class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed() || request != loadGeneration) return;
                     loadingLibrary = false;
                     if (photoAccess() == 0) return;
+                    int cleared = 0;
+                    if (clearLater) {
+                        cleared = reviewState.clearLater();
+                        saveReview();
+                    }
                     pool.clear();
                     pool.addAll(photos);
                     marked.clear();
                     later.clear();
+                    java.util.Set<String> saved = new java.util.HashSet<>();
+                    for (Item item : kept) saved.add(item.key);
                     kept.clear();
                     for (Item it : photos) {
                         if (saved.contains(it.key)) kept.add(it);
@@ -638,13 +661,16 @@ public class MainActivity extends Activity {
                     cardHost.setVisibility(View.VISIBLE);
                     controls.setEnabled(true);
                     if (replaying) replayLater(); else applyFilter();
+                    if (clearLater) Toast.makeText(this,
+                            "已刷新相册，稍后堆已清空（" + cleared + " 张）", Toast.LENGTH_SHORT).show();
+                    if (overview != null) refreshOverview();
                 });
             } catch (RuntimeException e) {
                 android.util.Log.w("SwipeClean", "Could not read MediaStore", e);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed() || request != loadGeneration) return;
                     loadingLibrary = false;
-                    showLibraryState("暂时读不到相册", "请检查照片权限，或刷新重试。", "重试", this::loadImages);
+                    showLibraryState("暂时读不到相册", "请检查照片权限，或刷新重试。", "重试", () -> loadImages(clearLater));
                 });
             }
         });
@@ -667,8 +693,14 @@ public class MainActivity extends Activity {
     private void applyFilter() {
         if (loadingLibrary) return;
         inLater = false;
+        // Leave a replay without losing any photos that were sitting in its incoming deck.
+        later.clear();
+        for (Item photo : pool) {
+            if (reviewState.get(photo.key) == ReviewState.Decision.LATER) later.add(photo);
+        }
         resetDeck();
         priorDecisions.clear();
+        pileOrigins.clear();
         java.util.Set<String> days = new java.util.HashSet<>();
         for (int day : selDays) days.add(Integer.toString(day));
         prefs.edit().putBoolean("filter_shot", filterShot).putInt("filter_scope", filterScope)
@@ -709,7 +741,7 @@ public class MainActivity extends Activity {
         else base = "全部图片";
         filterLabel = filterShot ? base + " · 仅截图" : base;
         filterTitle.setText(filterLabel + (accessMode == 1 ? " · 部分相册" : ""));
-        enterFromRight = true;
+        entrySide = DeckMotion.Direction.RIGHT;
         showNext();
     }
 
@@ -1060,7 +1092,8 @@ public class MainActivity extends Activity {
         card = nextCard = null;
         image = nextImage = null;
         imageError = null;
-        enterFromRight = false;
+        entrySide = DeckMotion.Direction.NONE;
+        awaitingEntry = false;
     }
 
     private CardView createCard(Item item, boolean isPreview) {
@@ -1084,6 +1117,8 @@ public class MainActivity extends Activity {
         hideHints();
         updateSessionUi();
         if (index >= queue.size()) {
+            entrySide = DeckMotion.Direction.NONE;
+            awaitingEntry = false;
             card = nextCard = null;
             image = nextImage = null;
             imageError = null;
@@ -1107,19 +1142,22 @@ public class MainActivity extends Activity {
         card.setRotation(0);
         card.setScaleX(1f);
         card.setScaleY(1f);
+        DeckMotion.Direction from = entrySide;
+        entrySide = DeckMotion.Direction.NONE;
+        awaitingEntry = !promote && from != DeckMotion.Direction.NONE;
         if (!promote) {
-            card.setTranslationX(enterFromRight ? deckWidth() * .58f : 0f);
-            card.setAlpha(enterFromRight ? 0f : 1f);
+            float height = cardHost.getHeight() > 0 ? cardHost.getHeight() : dp(340);
+            card.setTranslationX(DeckMotion.entryX(from, deckWidth()));
+            card.setTranslationY(DeckMotion.entryY(from, height));
+            card.setAlpha(awaitingEntry ? 0f : 1f);
         }
-        enterFromRight = false;
         addDeco(card, item);
         if (!promote || (image.getDrawable() == null && !item.key.equals(image.getTag()))) {
             loadBitmap(item, image);
         } else if (image.getDrawable() == null && Boolean.TRUE.equals(image.getTag(R.id.decode_failed))) {
             imageError.setText("无法读取该图片 · 可选「稍后」");
         }
-        card.animate().translationX(0f).alpha(1f).setDuration(210L)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        if (promote) finishEntry(card);
         nextCard = null;
         nextImage = null;
         if (index + 1 < queue.size()) {
@@ -1132,6 +1170,12 @@ public class MainActivity extends Activity {
             loadBitmap(incoming, nextImage);
         }
         installGesture();
+    }
+
+    private void finishEntry(CardView active) {
+        awaitingEntry = false;
+        active.animate().translationX(0f).translationY(0f).rotation(0f).alpha(1f)
+                .setDuration(240L).setInterpolator(new android.view.animation.DecelerateInterpolator(1.55f)).start();
     }
 
     private boolean availableForReview(Item it) {
@@ -1243,6 +1287,7 @@ public class MainActivity extends Activity {
     private void bind(Bitmap bm, ImageView iv) {
         iv.setImageBitmap(bm);
         iv.setTag(R.id.decode_failed, bm == null);
+        if (iv == image && card != null && awaitingEntry) finishEntry(card);
         if (bm == null && iv == image && imageError != null) {
             imageError.setText("无法读取该图片 · 可选「稍后」");
         }
@@ -1257,7 +1302,7 @@ public class MainActivity extends Activity {
     private void installGesture() {
         CardView active = card;
         active.setOnTouchListener((view, event) -> {
-            if (active != card || loadingLibrary || trashPreparing || !pendingTrash.isEmpty()) return false;
+            if (active != card || awaitingEntry || deckBlocked()) return false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     pointerId = event.getPointerId(0);
@@ -1392,7 +1437,7 @@ public class MainActivity extends Activity {
     }
 
     private void changeCard(DeckMotion.Direction direction) {
-        if (deckBlocked() || card == null || index >= queue.size()) return;
+        if (deckBlocked() || awaitingEntry || card == null || index >= queue.size()) return;
         if (direction == DeckMotion.Direction.UP && (image == null || image.getDrawable() == null)) {
             settle(card);
             Toast.makeText(this, "看清照片后再标记", Toast.LENGTH_SHORT).show();
@@ -1400,6 +1445,7 @@ public class MainActivity extends Activity {
         }
         Item item = queue.get(index);
         priorDecisions.put(item.key, reviewState.get(item.key));
+        pileOrigins.put(item.key, direction);
         kept.remove(item);
         if (direction == DeckMotion.Direction.UP) setDecision(item, ReviewState.Decision.MARKED);
         else if (direction == DeckMotion.Direction.LEFT) setDecision(item, ReviewState.Decision.LATER);
@@ -1414,7 +1460,7 @@ public class MainActivity extends Activity {
         card = null;
         image = null;
         index++;
-        enterFromRight = true;
+        entrySide = DeckMotion.Direction.RIGHT;
         showNext();
     }
 
@@ -1424,9 +1470,13 @@ public class MainActivity extends Activity {
         if (kept.remove(item) && keptHidden.remove(item.key)) {
             prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
         }
-        setDecision(item, priorDecisions.remove(item.key));
+        DeckMotion.Direction origin = pileOrigins.remove(item.key);
+        ReviewState.Decision prior = priorDecisions.remove(item.key);
+        setDecision(item, prior);
+        // During replay the restored card is in the center, not still on the left pile.
+        if (inLater && prior == ReviewState.Decision.LATER) later.remove(item);
         resetDeck();
-        enterFromRight = true;
+        entrySide = origin == null ? DeckMotion.Direction.NONE : origin;
         showNext();
     }
 
@@ -1436,11 +1486,14 @@ public class MainActivity extends Activity {
         queue.clear();
         queue.addAll(later);
         queue.sort(MediaRepository.NEWEST_FIRST);
+        // The pile was physically moved to the right. Pending decisions remain persisted for recovery.
+        later.clear();
         priorDecisions.clear();
+        pileOrigins.clear();
         index = 0;
         inLater = true;
         filterTitle.setText("稍后再看" + (accessMode == 1 ? " · 部分相册" : ""));
-        enterFromRight = true;
+        entrySide = DeckMotion.Direction.RIGHT;
         showNext();
     }
 
@@ -1564,8 +1617,115 @@ public class MainActivity extends Activity {
         loadImages();
     }
 
+    private boolean canOpenOverview() {
+        return overview == null && tutorial == null && scene != null && !deckBlocked();
+    }
+
+    private void openOverview() {
+        if (!canOpenOverview()) return;
+        if (dragging && card != null) settle(card);
+        dragging = false;
+        pointerId = -1;
+        overviewLayer = new FrameLayout(this);
+        overviewLayer.setClickable(true);
+        overview = new BoardView(this, false, this::closeOverview);
+        overviewLayer.addView(overview, new FrameLayout.LayoutParams(-1, -1));
+
+        TextView header = label("照片总览", 16, "#F2FFFF");
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setGravity(Gravity.CENTER);
+        header.setPadding(dp(16), dp(10), dp(16), dp(10));
+        header.setBackground(glass(23, true));
+        FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        top.topMargin = dp(38);
+        overviewLayer.addView(header, top);
+
+        TextView footer = makeAction("拖动面板 · 双击空白返回划卡", "#DCFBF8", this::closeOverview);
+        footer.setBackground(glass(23, true));
+        FrameLayout.LayoutParams foot = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        foot.bottomMargin = dp(28);
+        overviewLayer.addView(footer, foot);
+        overviewLayer.setOnApplyWindowInsetsListener((v, insets) -> {
+            top.topMargin = insets.getSystemWindowInsetTop() + dp(8);
+            foot.bottomMargin = insets.getSystemWindowInsetBottom() + dp(8);
+            header.setLayoutParams(top);
+            footer.setLayoutParams(foot);
+            return insets;
+        });
+        scene.setVisibility(View.INVISIBLE);
+        boardHost.addView(overviewLayer, new FrameLayout.LayoutParams(-1, -1));
+        overviewLayer.requestApplyInsets();
+        refreshOverview();
+        overview.reveal();
+    }
+
+    private void refreshOverview() {
+        if (overview == null) return;
+        int epoch = ++overviewGeneration;
+        List<Item> centered = index < queue.size() ? queue.subList(index, index + 1)
+                : java.util.Collections.emptyList();
+        List<Item> incoming = queue.subList(Math.min(index + 1, queue.size()), queue.size());
+        fillStack(BoardGeometry.CENTER, centered, false, epoch);
+        fillStack(BoardGeometry.TRASH, marked, true, epoch);
+        fillStack(BoardGeometry.KEEP, kept, true, epoch);
+        fillStack(BoardGeometry.LATER, later, true, epoch);
+        fillStack(BoardGeometry.INCOMING, incoming, false, epoch);
+    }
+
+    private void fillStack(int slot, List<Item> items, boolean fromTop, int epoch) {
+        BoardView board = overview;
+        board.setStack(slot, items.size());
+        for (int i = 0; i < Math.min(items.size(), 3); i++) {
+            Item item = items.get(fromTop ? items.size() - 1 - i : i);
+            int layer = i;
+            String key = "board:" + item.key;
+            Bitmap hit = cache.get(key);
+            if (hit != null) {
+                board.setThumbnail(slot, layer, hit);
+                continue;
+            }
+            previewExecutor.execute(() -> {
+                Bitmap thumb = decode(item.uri, 224);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || overview != board || overviewGeneration != epoch || thumb == null) return;
+                    cache.put(key, thumb);
+                    board.setThumbnail(slot, layer, thumb);
+                });
+            });
+        }
+    }
+
+    private void closeOverview() {
+        if (overviewLayer == null) return;
+        overviewGeneration++;
+        boardHost.removeView(overviewLayer);
+        overviewLayer = null;
+        overview = null;
+        if (tutorial == null) scene.setVisibility(View.VISIBLE);
+    }
+
     private void openTutorial() {
-        Tutorial.show(this, () -> prefs.edit().putBoolean("tutorial_v1_done", true).apply());
+        if (tutorial != null) return;
+        closeOverview();
+        scene.setVisibility(View.INVISIBLE);
+        tutorial = new Tutorial(this, () -> {
+            prefs.edit().putBoolean("tutorial_v2_done", true).apply();
+            if (tutorial != null) boardHost.removeView(tutorial);
+            tutorial = null;
+            scene.setVisibility(View.VISIBLE);
+        });
+        boardHost.addView(tutorial, new FrameLayout.LayoutParams(-1, -1));
+        tutorial.requestApplyInsets();
+    }
+
+    @Override public void onBackPressed() {
+        if (tutorial != null) {
+            tutorial.back();
+        } else if (overview != null) {
+            closeOverview();
+        } else {
+            super.onBackPressed();
+        }
     }
 
     private int dp(int v) {

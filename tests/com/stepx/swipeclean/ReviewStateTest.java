@@ -31,7 +31,12 @@ final class ReviewStateTest {
         equal(23 * 3600L, ReviewState.daysAfter(spring, 1, zone) - spring, "23-hour day");
         equal(25 * 3600L, ReviewState.daysAfter(fall, 1, zone) - fall, "25-hour day");
         equal(169 * 3600L, ReviewState.daysAfter(fall, 7, zone) - fall, "week across fallback");
-        System.out.println("ReviewState: 10 checks passed.");
+        ReviewState afterRefresh = new ReviewState(new HashSet<>(Arrays.asList(
+                "L:visible-one", "L:inaccessible-one", "M:marked-one")));
+        equal(2, afterRefresh.clearLater(), "manual refresh clears all later records");
+        equal(Collections.singleton("M:marked-one"), afterRefresh.snapshot(), "manual refresh preserves marked cards");
+        equal(0, afterRefresh.clearLater(), "manual refresh is idempotent");
+        System.out.println("ReviewState: 13 checks passed.");
     }
 
     private static void equal(Object expected, Object actual, String label) {

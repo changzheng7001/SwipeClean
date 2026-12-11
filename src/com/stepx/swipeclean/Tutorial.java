@@ -1,85 +1,152 @@
 package com.stepx.swipeclean;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
 import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-final class Tutorial {
-    private Tutorial() {}
-
+/** A custom in-app glass onboarding surface, not an Android dialog. Uses demo cards only. */
+final class Tutorial extends FrameLayout {
     private static final String[][] STEPS = {
-        {"▱   ←   ▱ ▱", "右侧递来照片", "右边是还没看的照片，按拍摄时间从新到旧，一次递来一张。先看清当前照片，再决定放到哪一堆。"},
-        {"▱   ←", "左划 · 稍后", "还没想好就往左划。照片会叠到左边的「稍后」堆。底部数字会立即更新。"},
-        {"▱\n↓", "下划 · 保留", "想留下就往下划，放进下方的「保留」堆。原图不变。向右划可以撤回上一张的决定。"},
-        {"↑\n▱", "上划 · 待清理", "不想要就往上划，放进上方的「待清理」堆。上划不删除原图，之后还可以逐张复核。"},
-        {"▱ ▱   ↻   ▱", "右边递完，再看稍后", "点「从堆底再看」，把左边的稍后堆放回右侧。从堆底开始抽，仍按原来的新到旧顺序递。"},
-        {"⊞   ↔   ⊞", "滑动选择多天", "打开「筛选 → 多选」，按住一个日期格滑过其他日期。由未选的日期起滑是连选，由已选的日期起滑是连取消。可以翻月后再继续选。"},
-        {"✓", "最后复核，再移到回收站", "打开「复核待清理」，点照片可放大，也可逐张取消标记。核对好后，在系统界面确认是否移到回收站。"}
+        {"01 / 右侧递牌", "先看中间这一张", "右侧待递入的照片，由新到旧一张张递到中间。", "▱   ←   ▱ ▱"},
+        {"02 / 分到三堆", "左稍后，上清理，下保留", "向左放进稍后，向上标为待清理，向下保留。右划撤回，上一张会从它所在的堆滑回来。", "↑\n←   ▱   →\n↓"},
+        {"03 / 透明总览", "捏合，把整块板缩小", "双指向内捏合，四堆和中间这张会一起出现。拖动面板，双击空白回到划卡。下方可以先用示例牌试一遍。", ""},
+        {"04 / 稍后重看", "从堆底按原顺序递回", "右堆递完，点「从堆底再看」。稍后照片仍从新到旧。设置中刷新会清空稍后堆，不会改原图。", "▱ ▱   ↻   ▱"},
+        {"05 / 日历筛选", "一划选中多天", "在筛选开启「多选」。从未选日期起滑可连选，从已选日期起滑可连取消。", "⊞   ↔   ⊞"},
+        {"06 / 先核对再清理", "标记不是删除", "点「复核待清理」可放大查看或取消标记。只有在系统界面确认后，才会移到系统回收站。", "✓"}
     };
 
-    static void show(Activity activity, Runnable onFinish) {
-        float density = activity.getResources().getDisplayMetrics().density;
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(20 * density);
-        box.setPadding(pad, pad, pad, pad);
-        box.setBackground(Glass.panel(density, 22, true));
-        TextView number = text(activity, 13, 0xFFB7D4EE);
-        TextView illustration = text(activity, 29, 0xFFC3F8EB);
-        illustration.setGravity(Gravity.CENTER);
-        illustration.setMinHeight(Math.round(74 * density));
-        illustration.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        TextView heading = text(activity, 21, Color.WHITE);
+    private final Activity activity;
+    private final Runnable finished;
+    private final TextView tag, heading, detail, previous, next;
+    private final FrameLayout example;
+    private final ScrollView scroll;
+    private final LinearLayout glass;
+    private int step;
+
+    Tutorial(Activity activity, Runnable finished) {
+        super(activity);
+        this.activity = activity;
+        this.finished = finished;
+        setClickable(true);
+        setFocusable(true);
+
+        glass = new LinearLayout(activity);
+        glass.setOrientation(LinearLayout.VERTICAL);
+        glass.setPadding(dp(17), dp(12), dp(17), dp(12));
+        glass.setBackground(Glass.panel(getResources().getDisplayMetrics().density, 30, true));
+        LayoutParams outer = new LayoutParams(-1, -1, Gravity.CENTER);
+        outer.setMargins(dp(14), dp(22), dp(14), dp(22));
+        addView(glass, outer);
+
+        LinearLayout title = new LinearLayout(activity);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brand = text("划图清理", 17, 0xFFEDF9FF);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        title.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(button("跳过", finished));
+        glass.addView(title);
+
+        scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(9), 0, dp(9));
+        tag = text("", 12, 0xFFA9F2DF);
+        heading = text("", 25, Color.WHITE);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        TextView description = text(activity, 15, 0xFFE5EDF8);
-        description.setPadding(0, Math.round(8 * density), 0, 0);
-        box.addView(number);
-        box.addView(illustration);
-        box.addView(heading);
-        box.addView(description);
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(box);
+        detail = text("", 15, 0xFFE4F0FC);
+        detail.setPadding(0, dp(8), 0, dp(13));
+        example = new FrameLayout(activity);
+        body.addView(tag);
+        body.addView(heading);
+        body.addView(detail);
+        body.addView(example, new LinearLayout.LayoutParams(-1, -2));
+        scroll.addView(body);
+        glass.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("划卡教程")
-                .setView(scroll).setNeutralButton("跳过", (d, w) -> onFinish.run())
-                .setNegativeButton("上一步", null).setPositiveButton("下一步", null).create();
-        int[] current = {0};
-        Runnable render = () -> {
-            number.setText("第 " + (current[0] + 1) + " / " + STEPS.length + " 步");
-            illustration.setText(STEPS[current[0]][0]);
-            heading.setText(STEPS[current[0]][1]);
-            description.setText(STEPS[current[0]][2]);
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(current[0] > 0);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(current[0] == STEPS.length - 1 ? "开始整理" : "下一步");
-            scroll.scrollTo(0, 0);
-        };
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-            current[0]--;
-            render.run();
+        LinearLayout nav = new LinearLayout(activity);
+        previous = button("上一步", () -> {
+            if (step > 0) { step--; render(); }
         });
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (current[0] == STEPS.length - 1) {
-                onFinish.run();
-                dialog.dismiss();
-            } else {
-                current[0]++;
-                render.run();
-            }
+        next = button("下一步", () -> {
+            if (step + 1 == STEPS.length) finished.run();
+            else { step++; render(); }
         });
-        render.run();
+        nav.addView(previous, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams last = new LinearLayout.LayoutParams(0, -2, 1);
+        last.leftMargin = dp(8);
+        nav.addView(next, last);
+        glass.addView(nav);
+
+        setOnApplyWindowInsetsListener((v, insets) -> {
+            outer.setMargins(insets.getSystemWindowInsetLeft() + dp(14), insets.getSystemWindowInsetTop() + dp(10),
+                    insets.getSystemWindowInsetRight() + dp(14), insets.getSystemWindowInsetBottom() + dp(10));
+            glass.setLayoutParams(outer);
+            return insets;
+        });
+        render();
     }
 
-    private static TextView text(Activity activity, int sp, int color) {
-        TextView v = new TextView(activity);
-        v.setTextSize(sp);
-        v.setTextColor(color);
-        return v;
+    void back() {
+        if (step == 0) finished.run();
+        else { step--; render(); }
     }
+
+    private void render() {
+        tag.setText(STEPS[step][0] + "     " + (step + 1) + " / " + STEPS.length);
+        heading.setText(STEPS[step][1]);
+        detail.setText(STEPS[step][2]);
+        previous.setEnabled(step != 0);
+        previous.setAlpha(step == 0 ? .45f : 1f);
+        next.setText(step + 1 == STEPS.length ? "开始划卡" : "下一步");
+        example.removeAllViews();
+        if (step == 2) {
+            LinearLayout demo = new LinearLayout(activity);
+            demo.setOrientation(LinearLayout.VERTICAL);
+            BoardView board = new BoardView(activity, true, null);
+            int height = Math.max(dp(180), Math.min(dp(330), getResources().getDisplayMetrics().heightPixels / 2));
+            demo.addView(board, new LinearLayout.LayoutParams(-1, height));
+            demo.addView(button("播放捏合演示", board::playDemo));
+            example.addView(demo);
+            board.post(board::playDemo);
+        } else {
+            TextView illustration = text(STEPS[step][3], 31, 0xFFC5F9E9);
+            illustration.setGravity(Gravity.CENTER);
+            illustration.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            illustration.setBackground(Glass.panel(getResources().getDisplayMetrics().density, 22, false));
+            example.addView(illustration, new LayoutParams(-1, dp(158)));
+        }
+        scroll.scrollTo(0, 0);
+    }
+
+    private TextView button(String title, Runnable action) {
+        TextView view = text(title, 14, 0xFFE8FFFF);
+        view.setGravity(Gravity.CENTER);
+        view.setMinHeight(dp(48));
+        view.setPadding(dp(12), dp(4), dp(12), dp(4));
+        view.setFocusable(true);
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x42C5EFFF),
+                Glass.panel(getResources().getDisplayMetrics().density, 18, false), null));
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(activity);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }

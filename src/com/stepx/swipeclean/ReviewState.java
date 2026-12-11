@@ -24,6 +24,12 @@ final class ReviewState {
     void set(String key, Decision decision) { decisions.put(key, decision); }
     Decision get(String key) { return decisions.get(key); }
     void clear(String key) { decisions.remove(key); }
+    int clearLater() {
+        int before = decisions.size();
+        decisions.values().removeIf(decision -> decision == Decision.LATER);
+        return before - decisions.size();
+    }
+
     Set<String> snapshot() {
         Set<String> out = new HashSet<>();
         for (Map.Entry<String, Decision> entry : decisions.entrySet()) {

@@ -29,6 +29,14 @@ final class DeckMotion {
         return Direction.NONE;
     }
 
+    static float entryX(Direction side, float width) {
+        return side == Direction.LEFT ? -width * .82f : side == Direction.RIGHT ? width * .82f : 0f;
+    }
+
+    static float entryY(Direction side, float height) {
+        return side == Direction.UP ? -height * .78f : side == Direction.DOWN ? height * .78f : 0f;
+    }
+
     static float peek(Direction direction, float x, float width) {
         if (direction != Direction.LEFT || x >= 0 || width <= 0) return 0;
         float f = Math.min(1f, -x / (width * .7f));

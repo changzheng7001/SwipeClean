@@ -43,6 +43,22 @@ final class DeckAndCalendarTest {
         List<Integer> postponed = new ArrayList<>(Arrays.asList(0, 3, 1, 2));
         postponed.sort((a, b) -> PhotoOrder.newestFirst(times[a], String.valueOf(a), times[b], String.valueOf(b)));
         check(postponed.equals(Arrays.asList(3, 1, 0, 2)), "replay starts at the bottom, equal dates stable");
+        check(DeckMotion.entryY(DeckMotion.Direction.UP, 100f) < 0f, "undo trash enters from above");
+        check(DeckMotion.entryY(DeckMotion.Direction.DOWN, 100f) > 0f, "undo keep enters from below");
+        check(DeckMotion.entryX(DeckMotion.Direction.LEFT, 100f) < 0f, "undo later enters from the left");
+        check(DeckMotion.entryY(DeckMotion.Direction.LEFT, 100f) == 0f, "left undo stays on its axis");
+        check(DeckMotion.entryX(DeckMotion.Direction.RIGHT, 100f) > 0f, "unseen cards still arrive from the right");
+        for (int slot = 0; slot < BoardGeometry.SLOTS; slot++) {
+            check(!BoardGeometry.isBlank(BoardGeometry.x(slot), BoardGeometry.y(slot)),
+                    "tapping an occupied slot must not exit overview: " + slot);
+        }
+        check(BoardGeometry.isBlank(80, -110), "blank space exits overview");
+        check(BoardGeometry.pixelToWorld(205, 105, 2) == 50f, "blank hit testing uses panned/zoomed coordinates");
+        check(BoardGeometry.isInwardPinch(160, 128, 18), "actual inward pinch opens overview");
+        check(!BoardGeometry.isInwardPinch(160, 150, 18), "small drift doesn't open overview");
+        check(!BoardGeometry.isInwardPinch(160, 209, 18), "outward pinch doesn't open overview");
+        check(BoardGeometry.clampZoom(.1f) == .62f && BoardGeometry.clampZoom(3f) == 1.8f,
+                "zoom has bounded extent");
         System.out.println("Deck/Calendar: " + checked + " checks passed.");
     }
 
