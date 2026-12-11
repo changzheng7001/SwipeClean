@@ -26,6 +26,11 @@ public final class ViewerStabilityTest {
         check((int) (8500 * wide) <= 1920 && (long) (8500 * wide) * (long) (5000 * wide) <= 1_700_000L);
         float huge = ViewerMotion.decodeScale(Integer.MAX_VALUE, Integer.MAX_VALUE, 1920, 1_700_000);
         check(huge > 0 && (int) (Integer.MAX_VALUE * huge) <= 1920);
+        check(ViewerMotion.boundedTileSample(1000, 500, 1, 625000) == 1);
+        check(ViewerMotion.boundedTileSample(3000, 600, 1, 625000) == 2);
+        check(ViewerMotion.boundedTileSample(4096, 1800, 2, 625000) == 4);
+        check(ViewerMotion.boundedTileSample(1024, 500, 8, 625000) == 8);
+        check(ViewerMotion.boundedTileSample(1000000, 1000000, 64, 625000) == 2048);
         System.out.println("ViewerStability: " + checks + " checks passed");
     }
 }

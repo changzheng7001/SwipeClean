@@ -122,6 +122,13 @@ final class ViewerMotion {
         return (float) Math.max(0d, imageH * ((double) viewW / imageW) - viewH);
     }
 
+    static int boundedTileSample(int w, int h, int start, int maxPixels) {
+        int sample = Math.max(1, start);
+        while (sample < (1 << 29) && ((w + (long) sample - 1) / sample)
+                * ((h + (long) sample - 1) / sample) > Math.max(1, maxPixels)) sample *= 2;
+        return sample;
+    }
+
     static int tileSample(int imageWidth, int viewportWidth) {
         int sample = 1;
         while (imageWidth / (sample * 2) >= Math.min(viewportWidth, 1440) && sample < 64) sample *= 2;

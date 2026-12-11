@@ -92,6 +92,8 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
         list.setOnScrollListener(this);
     }
 
+    boolean isDragging() { return pointer != MotionEvent.INVALID_POINTER_ID; }
+
     private int dp(int size) { return Glass.dp(getContext(), size); }
     private GradientDrawable panel(int radius) {
         GradientDrawable background = new GradientDrawable();
@@ -126,6 +128,7 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
         else if (!list.canScrollVertically(1)) progress = 1f;
         else {
             View first = list.getChildAt(0);
+            if (first == null) return;
             float part = Math.max(0f, Math.min(1f,
                     (list.getPaddingTop() - first.getTop()) / (float) Math.max(1, first.getHeight())));
             float visible = Math.max(1f, list.getChildCount() - 1f);
@@ -142,12 +145,13 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if (getVisibility() != VISIBLE) return false;
+                ExitDiagnostics.step("拖动快滚条");
                 pointer = e.getPointerId(0);
                 grabOffset = e.getRawY() - grip.getTranslationY();
                 visibleAtGrab = Math.max(1, list.getChildCount() - 1);
                 lastRow = -1;
                 showDay(Math.max(0, list.getFirstVisiblePosition()));
-                getParent().requestDisallowInterceptTouchEvent(true);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
             case MotionEvent.ACTION_MOVE:
                 int i = e.findPointerIndex(pointer);

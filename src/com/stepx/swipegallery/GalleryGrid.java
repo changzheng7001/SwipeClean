@@ -7,7 +7,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
-import android.widget.SectionIndexer;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -21,9 +20,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-final class GalleryGrid extends BaseAdapter implements SectionIndexer {
+final class GalleryGrid extends BaseAdapter {
     interface Listener {
-        void open(int index);
+        void open(String key);
         void date(LocalDate day);
     }
     static final DateTimeFormatter HEADER = DateTimeFormatter.ofPattern("yyyy年M月d日");
@@ -34,8 +33,6 @@ final class GalleryGrid extends BaseAdapter implements SectionIndexer {
     private final Map<String, Integer> visits;
     private List<MediaLibrary.Item> media = Collections.emptyList();
     private List<GalleryLogic.Row> rows = Collections.emptyList();
-    private int[] dayStarts = new int[0];
-    private String[] daySections = new String[0];
     GalleryGrid(Context ctx, ImageLoader loader, Map<String, Integer> visits, Listener listener) {
         this.ctx = ctx;
         this.loader = loader;
@@ -60,20 +57,7 @@ final class GalleryGrid extends BaseAdapter implements SectionIndexer {
         ArrayList<LocalDate> dates = new ArrayList<>(items.size());
         for (MediaLibrary.Item item : items) dates.add(item.day);
         rows = GalleryLogic.rows(dates, columns);
-        dayStarts = GalleryLogic.sectionStarts(rows);
-        daySections = new String[dayStarts.length];
-        LocalDate today = LocalDate.now();
-        for (int i = 0; i < dayStarts.length; i++) {
-            daySections[i] = GalleryLogic.dayTitle(rows.get(dayStarts[i]).day, today);
-        }
         notifyDataSetChanged();
-    }
-    @Override public Object[] getSections() { return daySections; }
-    @Override public int getPositionForSection(int section) {
-        return GalleryLogic.startOfSection(dayStarts, section);
-    }
-    @Override public int getSectionForPosition(int position) {
-        return GalleryLogic.sectionAt(dayStarts, position);
     }
     int datePosition(LocalDate day) { return GalleryLogic.jumpRow(rows, day); }
     int itemPosition(int index) {
@@ -135,7 +119,7 @@ final class GalleryGrid extends BaseAdapter implements SectionIndexer {
                 if (item.video) view.video.setText("▶  " + duration(item.duration));
                 view.setContentDescription(item.day.format(HEADER) + (item.video ? " 视频" : " 照片")
                         + (count > 0 ? "，已浏览 " + count + " 次" : "，未浏览"));
-                view.setOnClickListener(v -> listener.open(index));
+                view.setOnClickListener(v -> listener.open(item.key));
             }
         }
         return line;

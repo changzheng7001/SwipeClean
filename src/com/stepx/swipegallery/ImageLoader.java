@@ -1,10 +1,12 @@
 package com.stepx.swipegallery;
 
 import android.content.ContentResolver;
+import android.content.ComponentCallbacks2;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.CancellationSignal;
 import android.os.Looper;
 import android.util.LruCache;
 import android.util.Size;
@@ -21,14 +23,14 @@ import java.util.concurrent.TimeUnit;
 
 /** Bound raster allocation and share in-flight requests among all recycled targets. */
 final class ImageLoader {
-    static final int MAX_PAGE_PIXELS = 1_700_000;
+    static final int MAX_PAGE_PIXELS = 1_200_000;
     private static final int MB = 1024 * 1024;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ContentResolver resolver;
-    private final ThreadPoolExecutor thumbs = pool(2, 48);
+    private final ThreadPoolExecutor thumbs = pool(1, 36);
     private final ThreadPoolExecutor pages = pool(1, 8);
-    private final LruCache<String, Bitmap> thumbCache = cache(8 * MB);
-    private final LruCache<String, Bitmap> pageCache = cache(15 * MB);
+    private final LruCache<String, Bitmap> thumbCache = cache(5 * MB);
+    private final LruCache<String, Bitmap> pageCache = cache(9 * MB);
     // Accessed only from the owning activity's UI thread and main callbacks.
     private final Map<String, Request> requests = new HashMap<>();
     private final Map<ImageView, Request> targets = new HashMap<>();
@@ -59,7 +61,7 @@ final class ImageLoader {
             }
             return;
         }
-        int size = thumbnail ? Math.max(136, Math.min(pixels, 320)) : Math.max(640, Math.min(pixels, 1920));
+        int size = thumbnail ? Math.max(136, Math.min(pixels, 320)) : Math.max(640, Math.min(pixels, 1680));
         String key = item.key + ":" + size + ":" + thumbnail;
         if (key.equals(view.getTag()) && (view.getDrawable() != null || targets.containsKey(view))) return;
         disconnect(view);
@@ -88,7 +90,7 @@ final class ImageLoader {
         if (previous == null) return;
         previous.destinations.remove(view);
         if (previous.destinations.isEmpty()) {
-            previous.cancelled = true;
+            previous.cancel();
             requests.remove(previous.key, previous);
             previous.executor.remove(previous); // Stale views must not obstruct the current page.
         }
@@ -101,7 +103,7 @@ final class ImageLoader {
             Runnable oldest = request.executor.getQueue().poll();
             if (oldest instanceof Request) {
                 Request dropped = (Request) oldest;
-                dropped.cancelled = true;
+                dropped.cancel();
                 complete(dropped, null);
             }
             try {
@@ -133,7 +135,13 @@ final class ImageLoader {
         final ThreadPoolExecutor executor;
         final LruCache<String, Bitmap> cache;
         final Set<ImageView> destinations = new HashSet<>();
+        final CancellationSignal signal = new CancellationSignal();
         volatile boolean cancelled;
+
+        void cancel() {
+            cancelled = true;
+            signal.cancel();
+        }
 
         Request(String key, Uri uri, boolean video, int size, boolean thumbnail) {
             this.key = key;
@@ -149,14 +157,14 @@ final class ImageLoader {
             if (cancelled) return;
             Bitmap bitmap = null;
             try {
-                bitmap = decode(uri, video || thumbnail, size);
+                bitmap = decode(uri, video || thumbnail, size, signal);
             } catch (OutOfMemoryError exhausted) {
                 // A native image decode can fail on a memory-constrained device; retain the gesture/UI.
                 pageCache.evictAll();
                 thumbCache.evictAll();
                 if (!cancelled) {
                     try {
-                        bitmap = decode(uri, video || thumbnail, Math.min(size, thumbnail ? 144 : 736));
+                        bitmap = decode(uri, video || thumbnail, Math.min(size, thumbnail ? 144 : 736), signal);
                     } catch (Exception | OutOfMemoryError ignored) { /* Leave an empty poster, never crash. */ }
                 }
             } catch (Exception inaccessibleOrDamaged) {
@@ -164,19 +172,15 @@ final class ImageLoader {
             }
             Bitmap ready = bitmap;
             if (!cancelled) {
-                if (ready != null && !thumbnail) {
-                    try { ready.prepareToDraw(); }
-                    catch (RuntimeException | OutOfMemoryError ignored) { }
-                }
                 main.post(() -> complete(this, ready));
             }
         }
     }
 
-    private Bitmap decode(Uri uri, boolean thumbnail, int size) throws Exception {
+    private Bitmap decode(Uri uri, boolean thumbnail, int size, CancellationSignal signal) throws Exception {
         if (thumbnail) {
             int limited = Math.min(size, (int) Math.sqrt(MAX_PAGE_PIXELS));
-            return resolver.loadThumbnail(uri, new Size(limited, limited), null);
+            return resolver.loadThumbnail(uri, new Size(limited, limited), signal);
         }
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri), (decoder, info, src) -> {
             Size nativeSize = info.getSize();
@@ -187,10 +191,21 @@ final class ImageLoader {
         });
     }
 
+    void trim(int level) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+                || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            pageCache.evictAll();
+            thumbCache.evictAll();
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            pageCache.trimToSize(2 * MB);
+            thumbCache.trimToSize(2 * MB);
+        }
+    }
+
     void close() {
         closed = true;
         for (Request request : new ArrayList<>(requests.values())) {
-            request.cancelled = true;
+            request.cancel();
             complete(request, null);
         }
         thumbs.shutdownNow();

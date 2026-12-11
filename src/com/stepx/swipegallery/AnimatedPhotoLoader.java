@@ -20,7 +20,7 @@ final class AnimatedPhotoLoader {
     interface Result { void ready(String key, AnimatedImageDrawable animation); }
 
     private static final int MAX_EDGE = 1280;
-    private static final int MAX_PIXELS = 760_000;
+    private static final int MAX_PIXELS = 590_000;
     private static final long MAX_INPUT = 48L * 1024 * 1024;
     private static final RejectedImage SKIP = new RejectedImage();
 
@@ -66,7 +66,7 @@ final class AnimatedPhotoLoader {
         try {
             if (!candidate(resolver.getType(uri)) || request != generation) return null;
             try (AssetFileDescriptor file = resolver.openAssetFileDescriptor(uri, "r")) {
-                if (file == null || file.getLength() > MAX_INPUT) return null;
+                if (file == null || file.getLength() <= 0 || file.getLength() > MAX_INPUT) return null;
             }
             if (request != generation) return null;
             Drawable drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(resolver, uri),

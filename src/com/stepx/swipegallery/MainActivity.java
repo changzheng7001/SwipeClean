@@ -83,6 +83,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ExitDiagnostics.install(this);
+        ExitDiagnostics.step("启动");
         configureWindow();
         batch.restore(getPreferences(MODE_PRIVATE).getStringSet(MARKS, Collections.emptySet()));
         if (state != null) {
@@ -136,7 +138,10 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         grid.setVerticalScrollBarEnabled(false);
         grid.setVerticalFadingEdgeEnabled(false);
         adapter = new GalleryGrid(this, loader, counts, new GalleryGrid.Listener() {
-            @Override public void open(int item) { show(item, true); }
+            @Override public void open(String key) {
+                int item = find(key);
+                if (item >= 0) show(item, true);
+            }
             @Override public void date(LocalDate day) { pickDate(day); }
         });
         grid.setAdapter(adapter);
@@ -351,6 +356,11 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
 
         LinearLayout gestureGroup = settingGroup(options, "查看与清理");
         gestureGroup.addView(settingsText("默认用圆角卡片查看。点照片进黑底全屏；长图可上下读。上滑标记后，在「待清理」里一次提交。", 14));
+        LinearLayout diagnostics = settingGroup(options, "异常诊断");
+        diagnostics.addView(settingsText("只在本机保留异常类型和代码位置，不记录照片或路径。你点复制后才能自行分享。", 14));
+        TextView copy = Glass.control(this, "复制最近异常");
+        copy.setOnClickListener(v -> copyLastExit());
+        addSettingsRow(diagnostics, copy);
         String version = "";
         try {
             version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -359,6 +369,24 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         about.setPadding(0, Glass.dp(this, 4), 0, Glass.dp(this, 7));
         options.addView(about, new LinearLayout.LayoutParams(-1, -2));
         root.addView(settings, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void copyLastExit() {
+        worker.execute(() -> {
+            String report = ExitDiagnostics.latest(this);
+            ui.post(() -> {
+                if (destroyed || !foreground) return;
+                android.content.ClipboardManager clipboard =
+                        getSystemService(android.content.ClipboardManager.class);
+                if (report.isEmpty() || clipboard == null) {
+                    Toast.makeText(this, "没有找到可复制的异常记录", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("一掠图库异常", report));
+                if (Build.VERSION.SDK_INT < 33)
+                    Toast.makeText(this, "已复制异常记录", Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private LinearLayout settingGroup(LinearLayout area, String caption) {
@@ -544,7 +572,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
     private void scan() {
         if (destroyed || resettingVisits) return;
-        if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
+        if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion() || fastHandle.isDragging()) {
             scheduleScan(350);
             return;
         }
@@ -570,7 +598,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             else confirmedVolumes.retainAll(library.availableVolumes());
             ui.post(() -> {
                 if (destroyed || resettingVisits || version != generation) return;
-                if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
+                if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion() || fastHandle.isDragging()) {
                     scheduleScan(350);
                     return;
                 }
@@ -622,7 +650,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         View child = grid.getChildAt(0);
         int offset = child == null ? 0 : child.getTop() - grid.getPaddingTop();
         GalleryLogic.Row row = anchorDay == null ? null : adapter.getItem(firstRow);
-        String anchorKey = row == null || row.count == 0 ? null : items.get(row.first).key;
+        String anchorKey = row == null || row.count == 0 || row.first >= items.size()
+                ? null : items.get(row.first).key;
         Set<String> hidden = batch.snapshot();
         hidden.addAll(excludedTrash);
         items = GalleryLogic.visibleMedia(allItems, it -> it.key, hidden);
@@ -693,6 +722,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private void show(int selected, boolean mark) {
         if (selected < 0 || selected >= items.size() || pendingTrash != null || preparingTrash
                 || settings.getVisibility() == View.VISIBLE) return;
+        ExitDiagnostics.step("打开媒体");
         index = selected;
         viewer.setBlocked(false);
         viewer.setVisibility(View.VISIBLE);
@@ -706,6 +736,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         return pos < 0 ? null : items.get(pos);
     }
     @Override public void advance(int step) {
+        ExitDiagnostics.step("左右切换");
         int target = GalleryLogic.neighbor(index, step, items.size());
         if (target >= 0) {
             index = target;
@@ -747,6 +778,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         gallery.setVisibility(opacity > 0f ? View.VISIBLE : View.INVISIBLE);
     }
     @Override public void overview() {
+        ExitDiagnostics.step("返回总览");
         fullScreenChanged(false);
         int row = adapter.itemPosition(index);
         viewer.setVisibility(View.GONE);
@@ -768,6 +800,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
 
     @Override public void trash() {
+        ExitDiagnostics.step("上滑标记");
         MediaLibrary.Item item = around(0);
         if (item == null || pendingTrash != null || preparingTrash || waitingAnimation) return;
         if (!batch.contains(item.key) && !batch.mark(item.key)) {
@@ -806,6 +839,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
 
     @Override public void openBatch() {
         if (review != null || batch.size() == 0 || preparingTrash || pendingTrash != null || waitingAnimation || viewer.inMotion()) return;
+        ExitDiagnostics.step("待清理复核");
         viewer.stopPlayback();
         fullScreenChanged(false);
         review = new PendingReview(this, loader, new PendingReview.Listener() {
@@ -816,7 +850,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             @Override public void submit() { submitBatch(); }
             @Override public void closed() {
                 review = null;
-                fullScreenChanged(viewer.getVisibility() == View.VISIBLE && viewer.isFullscreen());
+                if (!destroyed) fullScreenChanged(viewer.getVisibility() == View.VISIBLE && viewer.isFullscreen());
             }
         });
         review.refresh(allItems, batch.snapshot());
@@ -931,6 +965,11 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         View child = grid.getChildAt(0);
         state.putInt("row_top", child == null ? 0 : child.getTop() - grid.getPaddingTop());
     }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (loader != null) loader.trim(level);
+    }
+
     @Override protected void onDestroy() {
         destroyed = true;
         ui.removeCallbacksAndMessages(null);

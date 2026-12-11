@@ -36,7 +36,7 @@ final class LongScreenshot extends View {
     private final RectF dest = new RectF();
     private final OverScroller flinger;
     private final ContentResolver resolver;
-    private final LruCache<Integer, Bitmap> tiles = new LruCache<Integer, Bitmap>(14 * 1024 * 1024) {
+    private final LruCache<Integer, Bitmap> tiles = new LruCache<Integer, Bitmap>(6 * 1024 * 1024) {
         @Override protected int sizeOf(Integer key, Bitmap b) { return b.getAllocationByteCount(); }
     };
     private Uri uri;
@@ -169,7 +169,7 @@ final class LongScreenshot extends View {
         Uri target = uri;
         int top = index * tileHeight;
         Rect region = new Rect(0, top, imageW, Math.min(imageH, top + tileHeight));
-        int downsample = sample;
+        int downsample = ViewerMotion.boundedTileSample(region.width(), region.height(), sample, 625_000);
         pending.add(index);
         boolean accepted = submit(() -> {
             Bitmap bitmap = null;

@@ -43,6 +43,10 @@ final class GalleryViewer extends FrameLayout {
             A11Y_VIEW_MODE = 0x10010005;
     private final ImageLoader loader;
     private final AnimatedPhotoLoader animatedLoader;
+    private final MotionPhotoSource motionPhotos;
+    private final TextView motionAction;
+    private MotionPhotoMetadata.Clip motionClip;
+    private MotionPhotoPlayer motionPlayer;
     private final ImageView animationImage;
     private AnimatedImageDrawable animation;
     private Card animationCard;
@@ -98,6 +102,7 @@ final class GalleryViewer extends FrameLayout {
         super(ctx);
         this.loader = loader;
         animatedLoader = new AnimatedPhotoLoader(ctx.getContentResolver(), this::showAnimation);
+        motionPhotos = new MotionPhotoSource(ctx.getContentResolver(), this::showMotionAction);
         animationImage = new ImageView(ctx);
         animationImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
         animationImage.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -169,6 +174,11 @@ final class GalleryViewer extends FrameLayout {
         addView(back, corner(Gravity.START | Gravity.TOP));
         date = Glass.control(ctx, "");
         addView(date, corner(Gravity.END | Gravity.TOP));
+        motionAction = Glass.control(ctx, "▶ 实况");
+        motionAction.setVisibility(GONE);
+        motionAction.setContentDescription("播放实况照片");
+        motionAction.setOnClickListener(v -> playMotionPhoto());
+        addView(motionAction, corner(Gravity.CENTER_HORIZONTAL | Gravity.TOP));
 
         tips = new LinearLayout(ctx);
         tips.setGravity(Gravity.CENTER);
@@ -230,6 +240,7 @@ final class GalleryViewer extends FrameLayout {
         // A card has the full canvas; only the floating glass controls avoid system bars.
         setControlMargin(back, top, 0);
         setControlMargin(date, top, 0);
+        setControlMargin(motionAction, top + (fullScreen ? 0 : Glass.dp(getContext(), 46)), 0);
         setControlMargin(tips, 0, bottom);
     }
 
@@ -319,9 +330,11 @@ final class GalleryViewer extends FrameLayout {
         if (shown == null || item == null || !shown.key.equals(item.key)) {
             stopPlayback();
             detachAnimation();
+            clearMotionSelection();
         }
         shown = item;
         animatedLoader.show(item);
+        motionPhotos.show(item);
         if (item == null) return;
         MediaLibrary.Item previous = listener.around(-1), next = listener.around(1);
         hasBefore = previous != null;
@@ -349,8 +362,57 @@ final class GalleryViewer extends FrameLayout {
     }
 
     private void bindLongPhoto() {
-        if (fullScreen && shown != null && !shown.video && animation == null) longPhoto.show(shown.uri);
+        if (fullScreen && shown != null && !shown.video && animation == null && motionPlayer == null)
+            longPhoto.show(shown.uri);
         else longPhoto.clear();
+    }
+
+    private void showMotionAction(String key, MotionPhotoMetadata.Clip clip) {
+        if (getVisibility() != VISIBLE || shown == null || !key.equals(shown.key)
+                || shown.video || animation != null) return;
+        motionClip = clip;
+        motionAction.setVisibility(VISIBLE);
+    }
+
+    private void playMotionPhoto() {
+        if (busy || !touch.isEnabled() || shown == null || motionClip == null || !hasWindowFocus()) return;
+        if (motionPlayer != null) {
+            stopMotionPhoto();
+            return;
+        }
+        MotionPhotoPlayer player = new MotionPhotoPlayer(getContext(), shown.uri, motionClip, (ended, error) -> {
+            if (ended != motionPlayer) return;
+            stopMotionPhoto();
+            if (error && hasWindowFocus()) {
+                android.widget.Toast.makeText(getContext(), "此实况无法播放，仍可查看照片",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        ExitDiagnostics.step("播放实况照片");
+        motionPlayer = player;
+        current.addView(player, new LayoutParams(-1, -1, Gravity.CENTER));
+        motionAction.setText("■ 停止");
+        motionAction.setContentDescription("停止实况播放");
+        bindLongPhoto();
+        paintTransform();
+    }
+
+    private void stopMotionPhoto() {
+        MotionPhotoPlayer player = motionPlayer;
+        if (player == null) return;
+        motionPlayer = null;
+        player.close();
+        if (player.getParent() instanceof FrameLayout) ((FrameLayout) player.getParent()).removeView(player);
+        motionAction.setText("▶ 实况");
+        motionAction.setContentDescription("播放实况照片");
+        bindLongPhoto();
+        paintTransform();
+    }
+
+    private void clearMotionSelection() {
+        stopMotionPhoto();
+        motionClip = null;
+        motionAction.setVisibility(GONE);
     }
 
     private void showAnimation(String key, AnimatedImageDrawable next) {
@@ -402,11 +464,16 @@ final class GalleryViewer extends FrameLayout {
         if (changedView == this && visibility == GONE) {
             animatedLoader.show(null);
             detachAnimation();
+            if (motionPhotos != null && motionAction != null) {
+                motionPhotos.show(null);
+                clearMotionSelection();
+            }
         } else syncAnimationPlayback();
     }
 
     @Override protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE) stopMotionPhoto();
         syncAnimationPlayback();
     }
 
@@ -437,7 +504,10 @@ final class GalleryViewer extends FrameLayout {
 
     void setBlocked(boolean blocked) {
         touch.setEnabled(!blocked);
-        if (blocked && velocity != null) cancelContact();
+        if (blocked) {
+            if (velocity != null) cancelContact();
+            stopMotionPhoto();
+        }
         syncAnimationPlayback();
     }
 
@@ -491,6 +561,7 @@ final class GalleryViewer extends FrameLayout {
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             if (!takeMotionForGrab()) return true;
+            ExitDiagnostics.step("拖动照片卡片");
             pointerId = ev.getPointerId(0);
             downX = ev.getRawX();
             downY = lastY = ev.getRawY();
@@ -710,7 +781,10 @@ final class GalleryViewer extends FrameLayout {
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && velocity != null) cancelContact();
+        if (!hasFocus) {
+            if (velocity != null) cancelContact();
+            stopMotionPhoto();
+        }
         syncAnimationPlayback();
     }
 
@@ -864,6 +938,7 @@ final class GalleryViewer extends FrameLayout {
     }
 
     void stopPlayback() {
+        stopMotionPhoto();
         VideoView player = video;
         if (player == null) return;
         video = null;
@@ -884,6 +959,7 @@ final class GalleryViewer extends FrameLayout {
         cancelContact();
         longPhoto.release();
         animatedLoader.close();
+        motionPhotos.close();
         detachAnimation();
     }
 }
