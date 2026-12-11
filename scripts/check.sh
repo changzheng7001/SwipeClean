@@ -30,3 +30,4 @@ mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.GalleryLogicTest
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerMotionTest
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerStabilityTest
+java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerFingerTest

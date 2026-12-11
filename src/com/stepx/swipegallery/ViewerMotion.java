@@ -37,6 +37,45 @@ final class ViewerMotion {
         return t * t * (3f - 2f * t);
     }
 
+    /** Full two-axis translation uses this same anchor even when the cue switches. */
+    static float anchoredAxis(float atGrab, float rawAtGrab, float rawNow) {
+        return atGrab + (rawNow - rawAtGrab);
+    }
+
+    static float fingerTilt(float dx, float tiltStepPx) {
+        return tiltStepPx <= 0f ? 0f : clamp(dx / tiltStepPx, -10f, 10f);
+    }
+
+    static Direction commitDirection(float dx, float dy, float vx, float vy,
+                                     float swipePx, float tinyPx, float velocityPx) {
+        float h = Math.abs(dx), v = Math.abs(dy);
+        if (h > v * 1.12f && committedAxis(dx, vx, vy, swipePx, tinyPx, velocityPx))
+            return dx < 0f ? Direction.LEFT : Direction.RIGHT;
+        if (v > h * 1.12f && committedAxis(dy, vy, vx, swipePx, tinyPx, velocityPx))
+            return dy < 0f ? Direction.UP : Direction.DOWN;
+        return Direction.NONE;
+    }
+
+    private static boolean committedAxis(float travel, float speed, float crossSpeed,
+                                         float swipe, float tiny, float velocity) {
+        return Math.abs(travel) >= swipe
+                || (Math.abs(travel) >= tiny && Math.signum(travel) == Math.signum(speed)
+                && Math.abs(speed) >= velocity && Math.abs(speed) >= Math.abs(crossSpeed) * .84f);
+    }
+
+    static float releaseVelocity(float sampled, float travel, long elapsedMs, boolean hasMove) {
+        // A very fast stroke may arrive as only DOWN and UP: there is no MOVE sample
+        // for the platform velocity tracker, so use those two timestamped positions.
+        if (hasMove || Math.abs(sampled) > 1f || elapsedMs <= 0 || elapsedMs > 115L) return sampled;
+        return travel * 1000f / Math.max(12L, elapsedMs);
+    }
+
+    static int flightDuration(float remainingPx, float dimensionPx, float speedPx, float density) {
+        float fraction = clamp(remainingPx / Math.max(1f, dimensionPx), 0f, 1f);
+        float fast = clamp(Math.abs(speedPx) / Math.max(1f, density * 2800f), 0f, 1f);
+        return Math.round(90f + 135f * (float) Math.sqrt(fraction) - 48f * fast);
+    }
+
     static float decodeScale(int w, int h, int longest, int pixels) {
         if (w <= 0 || h <= 0 || longest <= 0 || pixels <= 0) return 0f;
         return (float) Math.min(1d, Math.min(longest / (double) Math.max(w, h),

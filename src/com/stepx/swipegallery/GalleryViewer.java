@@ -52,13 +52,21 @@ final class GalleryViewer extends FrameLayout {
     private final SeekBar seek;
     private final ScaleGestureDetector scale;
     private final int slop;
+    private final int tiltStep, swipeDistance, flickDistance, minFlick, maxFlick;
+    private final float density;
     private VideoView video;
     private MediaLibrary.Item shown;
+    private enum Flight { ENTRY, REST, PAGE, MARK, CLOSE }
     private ValueAnimator motion;
+    private Flight flight;
     private VelocityTracker velocity;
     private final ViewerMotion deck;
     private ViewerMotion.Direction axis = ViewerMotion.Direction.NONE;
-    private float downX, downY, lastY, shiftX, shiftY, zoom = 1f, markPull;
+    private float downX, downY, atGrabX, atGrabY, localGrabX, localGrabY, lastY;
+    private float shiftX, shiftY, zoom = 1f, markPull, lastVy;
+    private long grabbedAt;
+    private int pointerId = -1;
+    private boolean hadMoveSample;
     private boolean multi, busy, seeking, animateClose, fullScreen, marking, panning;
     private boolean moved, risingReady, pinchReveal, hintShown;
     private boolean hasBefore, hasAfter, pendingTransform;
@@ -84,8 +92,15 @@ final class GalleryViewer extends FrameLayout {
         super(ctx);
         this.loader = loader;
         this.listener = listener;
-        slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
-        deck = new ViewerMotion(slop);
+        ViewConfiguration vc = ViewConfiguration.get(ctx);
+        slop = vc.getScaledTouchSlop();
+        maxFlick = vc.getScaledMaximumFlingVelocity();
+        density = ctx.getResources().getDisplayMetrics().density;
+        tiltStep = Glass.dp(ctx, 15);
+        swipeDistance = Glass.dp(ctx, 52);
+        flickDistance = Math.max(slop, Glass.dp(ctx, 11));
+        minFlick = Glass.dp(ctx, 720);
+        deck = new ViewerMotion(Math.max(slop, Glass.dp(ctx, 12)));
         stage = new FrameLayout(ctx);
         stage.setClipChildren(true);
         addView(stage, new LayoutParams(-1, -1));
@@ -201,6 +216,22 @@ final class GalleryViewer extends FrameLayout {
         info.addAction(new AccessibilityNodeInfo.AccessibilityAction(id, name));
     }
 
+    void setControlInsets(int top, int bottom) {
+        // A card has the full canvas; only the floating glass controls avoid system bars.
+        setControlMargin(back, top, 0);
+        setControlMargin(date, top, 0);
+        setControlMargin(tips, 0, bottom);
+    }
+
+    private void setControlMargin(View control, int top, int bottom) {
+        LayoutParams p = (LayoutParams) control.getLayoutParams();
+        int pad = Glass.dp(getContext(), 12);
+        if (p.topMargin == pad + top && p.bottomMargin == pad + bottom) return;
+        p.topMargin = pad + top;
+        p.bottomMargin = pad + bottom;
+        control.setLayoutParams(p);
+    }
+
     private LayoutParams corner(int gravity) {
         LayoutParams p = new LayoutParams(-2, -2, gravity);
         int m = Glass.dp(getContext(), 12);
@@ -270,7 +301,7 @@ final class GalleryViewer extends FrameLayout {
         }
         zoom = .93f;
         paintTransform();
-        glide(0, 0, 1f, 0f, 220, null);
+        glide(0, 0, 1f, 0f, 175, Flight.ENTRY, null);
     }
 
     void bind() {
@@ -343,6 +374,7 @@ final class GalleryViewer extends FrameLayout {
         }
         if (pinchReveal) listener.pinchBackdrop(false);
         pinchReveal = multi = false;
+        pointerId = -1;
         axis = ViewerMotion.Direction.NONE;
         shiftX = shiftY = markPull = 0f;
         zoom = 1f;
@@ -363,15 +395,37 @@ final class GalleryViewer extends FrameLayout {
         }
     }
 
+    private boolean takeMotionForGrab() {
+        if (!busy || motion == null) return true;
+        if (flight == Flight.CLOSE || (flight == Flight.REST && multi)) return false;
+        if (flight == Flight.REST) {
+            // Inherited from the old deck: re-grab a springing card exactly where it is.
+            motion.cancel();
+        } else {
+            // An accepted page or mark is final. Finish its one callback and bind the
+            // incoming item before accepting another gesture; never queue to the old item.
+            motion.end();
+        }
+        return !busy && getVisibility() == VISIBLE && touch.isEnabled();
+    }
+
     private boolean gesture(MotionEvent ev) {
-        if (busy || !touch.isEnabled()) return true;
+        if (!touch.isEnabled()) return true;
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            downX = ev.getX();
-            downY = lastY = ev.getY();
+            if (!takeMotionForGrab()) return true;
+            pointerId = ev.getPointerId(0);
+            downX = ev.getRawX();
+            downY = lastY = ev.getRawY();
+            localGrabX = ev.getX();
+            localGrabY = ev.getY();
+            atGrabX = shiftX;
+            atGrabY = shiftY;
+            grabbedAt = ev.getEventTime();
+            lastVy = 0;
             deck.reset();
             axis = ViewerMotion.Direction.NONE;
-            panning = multi = moved = pinchReveal = false;
+            panning = multi = moved = pinchReveal = hadMoveSample = false;
             longPhoto.stopPan();
             if (velocity != null) velocity.recycle();
             velocity = VelocityTracker.obtain();
@@ -379,81 +433,101 @@ final class GalleryViewer extends FrameLayout {
             scale.onTouchEvent(ev);
             return true;
         }
-        if (velocity == null) return true;
+        if (busy || velocity == null) return true;
         velocity.addMovement(ev);
         if (action == MotionEvent.ACTION_POINTER_DOWN && !multi) {
             multi = true;
             stopPlayback();
             longPhoto.stopPan();
             shiftX = shiftY = markPull = 0f;
+            axis = ViewerMotion.Direction.NONE;
             scheduleTransform();
         }
         scale.onTouchEvent(ev);
-        if (action == MotionEvent.ACTION_MOVE && !multi && ev.getPointerCount() == 1) {
-            float dx = ev.getX() - downX, dy = ev.getY() - downY;
-            float previousY = lastY;
-            lastY = ev.getY();
-            ViewerMotion.Direction cue = deck.update(dx, dy);
-            if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) > slop) {
-                moved = true;
-                stopPlayback();
-            }
-            if (fullScreen) {
-                if (isVertical(cue) && axis == ViewerMotion.Direction.NONE) axis = cue;
-                if (isHorizontal(cue) && axis == ViewerMotion.Direction.NONE) axis = cue;
-                if (isVertical(axis)) {
-                    panning |= longPhoto.pan(previousY - lastY);
-                    shiftX = shiftY = markPull = 0f;
-                } else if (isHorizontal(axis)) {
-                    shiftX = horizontalShift(dx);
-                }
-            } else {
-                axis = cue;
-                float vertical = ViewerMotion.verticalWeight(dx, dy);
-                shiftX = horizontalShift(dx) * (1f - vertical) + dx * .24f * vertical;
-                shiftY = dy * (.10f + (dy < 0f ? .76f : .08f) * vertical);
-                markPull = ViewerMotion.markPull(dx, dy, getWidth(), getHeight(), slop) * vertical;
-            }
-            scheduleTransform();
+        if (action == MotionEvent.ACTION_MOVE && !multi && ev.getPointerCount() == 1
+                && ev.getPointerId(0) == pointerId) {
+            hadMoveSample = true;
+            dragAt(ev.getRawX(), ev.getRawY());
         }
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
+            int releasedPointer = pointerId;
+            pointerId = -1;
+            boolean up = action == MotionEvent.ACTION_UP;
+            float rawX = ev.getRawX(), rawY = ev.getRawY();
+            float dx = rawX - downX, dy = rawY - downY;
+            if (up && !multi && ev.getPointerId(0) == releasedPointer) dragAt(rawX, rawY);
             flushTransform();
-            velocity.computeCurrentVelocity(1000, ViewConfiguration.get(getContext()).getScaledMaximumFlingVelocity());
-            float vx = velocity.getXVelocity(), vy = velocity.getYVelocity();
+            velocity.computeCurrentVelocity(1000, maxFlick);
+            float vx = ViewerMotion.releaseVelocity(velocity.getXVelocity(releasedPointer),
+                    dx, ev.getEventTime() - grabbedAt, hadMoveSample);
+            float vy = ViewerMotion.releaseVelocity(velocity.getYVelocity(releasedPointer),
+                    dy, ev.getEventTime() - grabbedAt, hadMoveSample);
             velocity.recycle();
             velocity = null;
-            float dx = ev.getX() - downX, dy = ev.getY() - downY;
-            ViewerMotion.Direction released = deck.release(dx, dy);
-            boolean up = action == MotionEvent.ACTION_UP;
+            ViewerMotion.Direction released = ViewerMotion.commitDirection(dx, dy, vx, vy,
+                    swipeDistance, flickDistance, minFlick);
             if (up && multi && GalleryLogic.pinchReturns(zoom)) {
                 closeToGrid();
             } else if (up && !multi && panning) {
                 longPhoto.fling(-vy);
-            } else if (up && !multi && isHorizontal(released) && (!fullScreen || isHorizontal(axis))
-                    && GalleryLogic.horizontalCommit(dx, vx, getWidth(), slop, Glass.dp(getContext(), 860))
-                    && page(released == ViewerMotion.Direction.LEFT ? 1 : -1)) {
-                // Both adjacent pages continue from their current drag positions.
-            } else if (up && !multi && !fullScreen && released == ViewerMotion.Direction.UP
-                    && GalleryLogic.trashCommit(dy, vy, slop, Glass.dp(getContext(), 88),
-                    Glass.dp(getContext(), 950))) {
+            } else if (up && !multi && isHorizontal(released) && (!fullScreen || isHorizontal(axis) || !hadMoveSample)
+                    && page(released == ViewerMotion.Direction.LEFT ? 1 : -1, vx)) {
+                // The accepted target and its slide both use the point of release.
+            } else if (up && !multi && !fullScreen && released == ViewerMotion.Direction.UP) {
+                lastVy = vy;
                 listener.trash();
-                if (!busy) glide(0f, 0f, 1f, 0f, 200, null);
-            } else if (up && !multi && !moved && Math.max(Math.abs(dx), Math.abs(dy)) <= slop) {
+                if (!busy) settleDeck();
+            } else if (up && !multi && !moved && Math.max(Math.abs(dx), Math.abs(dy)) <= slop
+                    && Math.max(Math.abs(atGrabX), Math.abs(atGrabY)) < slop) {
                 shiftX = shiftY = markPull = 0f;
-                if (fullScreen || (photoHit(downX, downY) && photoHit(ev.getX(), ev.getY()))) {
+                paintTransform();
+                if (fullScreen || (photoHit(localGrabX, localGrabY) && photoHit(ev.getX(), ev.getY()))) {
                     touch.performClick();
                 }
             } else {
-                glide(0f, 0f, 1f, 0f, 240, () -> {
-                    if (pinchReveal) listener.pinchBackdrop(false);
-                    pinchReveal = false;
-                    multi = false;
-                    axis = ViewerMotion.Direction.NONE;
-                    paintTransform();
-                });
+                settleDeck();
             }
         }
         return true;
+    }
+
+    private void dragAt(float rawX, float rawY) {
+        float dx = rawX - downX, dy = rawY - downY;
+        float previousY = lastY;
+        lastY = rawY;
+        ViewerMotion.Direction cue = deck.update(dx, dy);
+        if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) > slop) {
+            moved = true;
+            stopPlayback();
+        }
+        if (fullScreen) {
+            if (axis == ViewerMotion.Direction.NONE) axis = cue;
+            if (isVertical(axis)) {
+                panning |= longPhoto.pan(previousY - lastY);
+                shiftX = shiftY = markPull = 0f;
+            } else if (isHorizontal(axis)) {
+                shiftX = horizontalShift(dx);
+            }
+        } else {
+            // Exactly like 四叠清图: no axis lock, attenuation, or gain change at diagonals.
+            // Relative motion drives previews and release classification, never the held card.
+            shiftX = ViewerMotion.anchoredAxis(atGrabX, downX, rawX);
+            shiftY = ViewerMotion.anchoredAxis(atGrabY, downY, rawY);
+            axis = cue;
+            markPull = ViewerMotion.markPull(dx, dy, getWidth(), getHeight(), slop);
+        }
+        paintActivePose();
+        scheduleTransform();
+    }
+
+    private void settleDeck() {
+        glide(0f, 0f, 1f, 0f, multi ? 190 : 175, Flight.REST, () -> {
+            if (pinchReveal) listener.pinchBackdrop(false);
+            pinchReveal = false;
+            multi = false;
+            axis = ViewerMotion.Direction.NONE;
+            paintTransform();
+        });
     }
 
     private boolean photoHit(float x, float y) {
@@ -514,16 +588,14 @@ final class GalleryViewer extends FrameLayout {
         boolean horizontal = !marking && isHorizontal(axis);
         visible(before, horizontal && axis == ViewerMotion.Direction.RIGHT && shiftX > 0 && hasBefore);
         visible(after, horizontal && axis == ViewerMotion.Direction.LEFT && shiftX < 0 && hasAfter);
-        visible(rising, markPull > .01f && risingReady);
+        visible(rising, markPull > .01f && risingReady && (axis == ViewerMotion.Direction.UP || marking));
         before.setTranslationX(shiftX - width);
         after.setTranslationX(shiftX + width);
         rising.setTranslationX(ViewerMotion.markEntry(width) * (1f - markPull));
         rising.setAlpha(ViewerMotion.clamp(markPull * 2.4f, 0f, 1f));
         rising.setScaleX(.91f + .09f * markPull);
         rising.setScaleY(.91f + .09f * markPull);
-        current.setTranslationX(shiftX);
-        current.setTranslationY(shiftY);
-        current.setRotation(fullScreen ? 0f : ViewerMotion.tilt(shiftX, width));
+        paintActivePose();
         // Keep the preview underneath any pending strips; remove it from the long-image
         // viewport once detailed pixels arrive, except when linking a horizontal gesture.
         boolean showLong = fullScreen && !horizontal && longPhoto.active();
@@ -533,7 +605,8 @@ final class GalleryViewer extends FrameLayout {
         stage.setScaleY(zoom);
         stage.setAlpha(ViewerMotion.clamp(animateClose ? (zoom - .47f) / .53f
                 : (zoom - .4f) / .6f, animateClose ? 0f : .46f, 1f));
-        tint.setAlpha(fullScreen ? 0f : ViewerMotion.clamp(-shiftY / Glass.dp(getContext(), 95), 0f, 1f));
+        tint.setAlpha(fullScreen || (axis != ViewerMotion.Direction.UP && !marking)
+                ? 0f : ViewerMotion.clamp(-shiftY / (density * 95f), 0f, 1f));
         if (getVisibility() == VISIBLE) {
             float reveal = (multi && (!fullScreen || pinchReveal)) || animateClose ? (1f - zoom) / .44f : 0f;
             float clamped = ViewerMotion.clamp(reveal, 0f, 1f);
@@ -542,6 +615,12 @@ final class GalleryViewer extends FrameLayout {
                 listener.revealGrid(clamped);
             }
         }
+    }
+
+    private void paintActivePose() {
+        current.setTranslationX(shiftX);
+        current.setTranslationY(shiftY);
+        current.setRotation(fullScreen ? 0f : ViewerMotion.fingerTilt(shiftX, tiltStep));
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -555,11 +634,16 @@ final class GalleryViewer extends FrameLayout {
         if (!hasFocus && velocity != null) cancelContact();
     }
 
-    private boolean page(int step) {
+    private boolean page(int step) { return page(step, 0f); }
+
+    private boolean page(int step, float vx) {
         if (busy || (step < 0 ? !hasBefore : !hasAfter)) return false;
         stopPlayback();
         axis = step > 0 ? ViewerMotion.Direction.LEFT : ViewerMotion.Direction.RIGHT;
-        glide(-step * getWidth(), 0f, 1f, 0f, 315, () -> {
+        float end = -step * getWidth();
+        float speed = vx * end > 0f ? vx : 0f;
+        glide(end, 0f, 1f, 0f, ViewerMotion.flightDuration(Math.abs(end - shiftX), getWidth(), speed, density),
+                Flight.PAGE, () -> {
             Card oldCenter = current;
             if (step > 0) {
                 current = after;
@@ -595,7 +679,7 @@ final class GalleryViewer extends FrameLayout {
             listener.pinchBackdrop(true);
         }
         animateClose = true;
-        glide(0f, 0f, .47f, 0f, 245, () -> {
+        glide(0f, 0f, .47f, 0f, 190, Flight.CLOSE, () -> {
             animateClose = multi = false;
             axis = ViewerMotion.Direction.NONE;
             setVisibility(GONE);
@@ -615,7 +699,12 @@ final class GalleryViewer extends FrameLayout {
         MediaLibrary.Item candidate = listener.nextAfterMark();
         risingReady = candidate != null;
         loader.load(rising.image, candidate, pagePixels(), false);
-        glide(0f, -getHeight(), 1f, candidate == null ? 0f : 1f, 325, () -> {
+        float end = -getHeight();
+        float speed = lastVy < 0f ? lastVy : 0f;
+        lastVy = 0f;
+        glide(0f, end, 1f, candidate == null ? 0f : 1f,
+                ViewerMotion.flightDuration(Math.abs(end - shiftY), getHeight(), speed, density),
+                Flight.MARK, () -> {
             if (candidate != null) {
                 Card oldCenter = current;
                 current = rising;
@@ -633,10 +722,11 @@ final class GalleryViewer extends FrameLayout {
         });
     }
 
-    private void glide(float x, float y, float z, float incoming, int duration, Runnable done) {
+    private void glide(float x, float y, float z, float incoming, int duration, Flight kind, Runnable done) {
         if (motion != null) motion.cancel();
         float sx = shiftX, sy = shiftY, sz = zoom, sm = markPull;
         busy = true;
+        flight = kind;
         motion = ValueAnimator.ofFloat(0f, 1f);
         motion.setInterpolator(ViewerMotion::softSettle);
         motion.setDuration(duration);
@@ -652,7 +742,9 @@ final class GalleryViewer extends FrameLayout {
             private boolean cancelled;
             @Override public void onAnimationCancel(Animator a) { cancelled = true; }
             @Override public void onAnimationEnd(Animator a) {
+                if (motion != a) return;
                 motion = null;
+                flight = null;
                 busy = false;
                 if (!cancelled && done != null) done.run();
             }

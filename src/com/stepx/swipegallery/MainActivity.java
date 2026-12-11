@@ -132,6 +132,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         grid.setClipToPadding(false);
         grid.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         grid.setFastScrollStyle(R.style.GalleryFastScroll);
+        // The thumb drawable reserves 18dp to its right; keep the tap target over the grid.
+        grid.setVerticalScrollbarPosition(View.SCROLLBAR_POSITION_RIGHT);
         grid.setVerticalFadingEdgeEnabled(false);
         adapter = new GalleryGrid(this, loader, counts, batch, new GalleryGrid.Listener() {
             @Override public void open(int item) { show(item, true); }
@@ -232,7 +234,12 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
 
     private void updateViewerInsets() {
-        if (viewer != null) applySafeMargins(viewer, immersive ? Insets.NONE : safeInsets);
+        if (viewer == null) return;
+        // The photo stage must extend under both transparent bars. Pad only
+        // the viewer's fixed chrome; a dragged/tilted card can cross the safe edge.
+        applySafeMargins(viewer, immersive ? Insets.NONE
+                : Insets.of(safeInsets.left, 0, safeInsets.right, 0));
+        viewer.setControlInsets(immersive ? 0 : safeInsets.top, immersive ? 0 : safeInsets.bottom);
     }
 
     @Override public void fullScreenChanged(boolean fullScreen) {
