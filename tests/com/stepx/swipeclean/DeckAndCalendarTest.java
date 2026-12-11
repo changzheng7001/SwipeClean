@@ -21,11 +21,23 @@ final class DeckAndCalendarTest {
         check(m.release(-100, 7, 45) == DeckMotion.Direction.LEFT, "left commits");
         check(m.release(7, -90, 45) == DeckMotion.Direction.UP, "up commits");
         check(m.release(5, 90, 45) == DeckMotion.Direction.DOWN, "down commits");
-        check(DeckMotion.peek(DeckMotion.Direction.LEFT, -80, 300) > 0f, "incoming card pulled from right");
-        for (DeckMotion.Direction d : Arrays.asList(DeckMotion.Direction.UP, DeckMotion.Direction.DOWN,
-                DeckMotion.Direction.RIGHT, DeckMotion.Direction.NONE)) {
-            check(DeckMotion.peek(d, -80, 300) == 0f, "no side ghost for " + d);
-        }
+        check(DeckMotion.incomingPull(-85, 0, 300, 600, 10) > 0f, "left pulls the upcoming card");
+        check(DeckMotion.incomingPull(0, -85, 300, 600, 10) > 0f, "up softly pulls the upcoming card");
+        check(DeckMotion.incomingPull(0, 85, 300, 600, 10) > 0f, "down softly pulls the upcoming card");
+        check(DeckMotion.incomingPull(85, 0, 300, 600, 10) == 0f, "right reveals no neighboring card");
+        check(DeckMotion.incomingPull(4, 2, 300, 600, 10) == 0f, "micro-movement is stable");
+        check(DeckMotion.incomingPull(30, 120, 300, 600, 10)
+                < DeckMotion.incomingPull(0, 120, 300, 600, 10), "smoothly attenuate diagonal toward undo");
+        check(DeckMotion.softSettle(0f) == 0f && DeckMotion.softSettle(1f) == 1f,
+                "spring has stable endpoints");
+        check(DeckMotion.softSettle(.86f) > 1f && DeckMotion.softSettle(.86f) < 1.05f,
+                "small bounded overshoot");
+
+        check(PhotoPresentation.shouldFill(false, 1080, 2400, 1080, 2340), "phone portraits bleed to edges");
+        check(!PhotoPresentation.shouldFill(false, 1080, 2400, 1200, 1200), "square photo stays complete");
+        check(!PhotoPresentation.shouldFill(false, 1080, 2400, 1600, 900), "landscape photo stays complete");
+        check(!PhotoPresentation.shouldFill(true, 1080, 2400, 1080, 2400), "explicit complete mode always wins");
+        check(!PhotoPresentation.shouldFill(false, 0, 2400, 1080, 2400), "defer aspect choice before layout");
 
         Set<Integer> dates = new HashSet<>(Arrays.asList(2, 8));
         SelectionStroke add = new SelectionStroke(dates, 3);

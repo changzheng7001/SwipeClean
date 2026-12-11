@@ -3,7 +3,6 @@ package com.stepx.swipeclean;
 import android.Manifest;
 import com.stepx.swipeclean.MediaRepository.Item;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.IntentSender;
@@ -12,7 +11,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -70,11 +68,18 @@ public class MainActivity extends Activity {
 
     private CardView nextCard;
     private ImageView nextImage;
-    private TextView counter, filterTitle, reviewButton, markedCount, savedCount, laterCount;
+    private TextView counter;
+    private View locationControl;
+    private View fitControl;
+    private View statsReview, statsKeep, statsLater;
+    private String scopeText = "全部图片";
+    private boolean showAll;
+    private PhotoGlass headerFrost, footerFrost;
+    private int frostGeneration;
+    private boolean frostAtRest;
     private int trashedCount;
     private final java.util.Map<String, ReviewState.Decision> priorDecisions = new java.util.HashMap<>();
     private LinearLayout controls;
-    private android.widget.ProgressBar progress;
     private ReviewState reviewState;
     private boolean loadingLibrary, inLater;
     private int loadGeneration;
@@ -83,7 +88,6 @@ public class MainActivity extends Activity {
     private boolean trashPreparing;
     private LinearLayout loading;
     private LinearLayout trashHint, keepHint, laterHint, backHint;
-    private LinearLayout topBar;
     private FrameLayout flyLayer;
     private SharedPreferences prefs;
     private int sens = 60;
@@ -106,7 +110,7 @@ public class MainActivity extends Activity {
     private Tutorial tutorial;
     private DeckMotion motion;
     private boolean dragging;
-    private float downY, downX;
+    private float downY, downX, dragStartX, dragStartY;
     private int pointerId = -1;
     private View outgoing;
 
@@ -115,6 +119,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = getSharedPreferences("swipeclean", MODE_PRIVATE);
         sens = prefs.getInt("sens", 60);
+        showAll = prefs.getBoolean("uncropped_photo", false);
         keptHidden = new java.util.HashSet<>(prefs.getStringSet("kept_hidden", new java.util.HashSet<>()));
         keepHide = prefs.getBoolean("keep_hide", true);
         filterShot = prefs.getBoolean("filter_shot", false);
@@ -156,7 +161,7 @@ public class MainActivity extends Activity {
                 later.clear();
                 kept.clear();
                 resetDeck();
-                filterTitle.setText("未授权相册");
+                setScope("未授权相册");
                 updateSessionUi();
                 showLibraryState("从相册开始", "允许访问照片后，即可离线整理。上滑只做标记，不会删除原图。", "授权访问", this::askPermission);
             }
@@ -186,91 +191,79 @@ public class MainActivity extends Activity {
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
+        // The photo plane is truly edge-to-edge. Insets move the controls, not the image.
         cardHost = new FrameLayout(this);
         cardHost.setClipChildren(false);
         cardHost.setClipToPadding(false);
-        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-1, -1);
-        root.addView(cardHost, hp);
-
-        LinearLayout top = new LinearLayout(this);
-        topBar = top;
-        top.setOrientation(LinearLayout.VERTICAL);
-        top.setPadding(dp(12), dp(3), dp(7), dp(7));
-        top.setBackground(glass(23, true));
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        tlp.setMargins(dp(14), dp(8), dp(14), 0);
-        root.addView(top, tlp);
-
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView brand = label("划图清理", 19, "#F3F5FA");
-        brand.setTypeface(Typeface.DEFAULT_BOLD);
-        if (Build.VERSION.SDK_INT >= 28) brand.setAccessibilityHeading(true);
-        titleRow.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        titleRow.addView(makeAction("筛选", "#D7DFEC", this::openFilter));
-        titleRow.addView(makeAction("设置", "#D7DFEC", this::openSettings));
-        top.addView(titleRow);
-
-        LinearLayout infoRow = new LinearLayout(this);
-        infoRow.setGravity(Gravity.CENTER_VERTICAL);
-        filterTitle = label("全部图片", 13, "#B9C3D4");
-        filterTitle.setSingleLine();
-        filterTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        infoRow.addView(filterTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        counter = label("", 13, "#A3E6CE");
-        infoRow.addView(counter);
-        top.addView(infoRow, new LinearLayout.LayoutParams(-1, dp(28)));
-
-        progress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#A3E6CE")));
-        progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#30394A")));
-        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        top.addView(progress, new LinearLayout.LayoutParams(-1, dp(4)));
-
-        trashHint = makeHint(R.drawable.ic_trash, "待清理", "#FFACB4",
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL, dp(132));
-        root.addView(trashHint);
-        keepHint = makeHint(R.drawable.ic_keep, "保留", "#A3E6CE",
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, dp(144));
-        root.addView(keepHint);
-        laterHint = makeHint(R.drawable.ic_later, "稍后", "#FFD68F",
-                Gravity.LEFT | Gravity.CENTER_VERTICAL, dp(26));
-        root.addView(laterHint);
-        backHint = makeHint(R.drawable.ic_back, "撤回", "#BFD2FF",
-                Gravity.RIGHT | Gravity.CENTER_VERTICAL, dp(26));
-        root.addView(backHint);
-
-        loading = new LinearLayout(this);
-        loading.setOrientation(LinearLayout.VERTICAL);
-        loading.setGravity(Gravity.CENTER);
-        loading.setPadding(dp(22), dp(14), dp(22), dp(14));
-        loading.setBackground(glass(22, true));
-        FrameLayout.LayoutParams statePanel = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-        statePanel.setMargins(dp(24), 0, dp(24), 0);
-        root.addView(loading, statePanel);
-
+        root.addView(cardHost, new FrameLayout.LayoutParams(-1, -1));
         flyLayer = new FrameLayout(this);
         flyLayer.setClipChildren(false);
         flyLayer.setClipToPadding(false);
         flyLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         root.addView(flyLayer, new FrameLayout.LayoutParams(-1, -1));
 
+        trashHint = makeHint(R.drawable.ic_trash, "待清理", "#FFB8C5",
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL, dp(105));
+        root.addView(trashHint);
+        keepHint = makeHint(R.drawable.ic_keep, "保留", "#B9F4DE",
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, dp(124));
+        root.addView(keepHint);
+        laterHint = makeHint(R.drawable.ic_later, "稍后", "#BBE4FF",
+                Gravity.LEFT | Gravity.CENTER_VERTICAL, dp(21));
+        root.addView(laterHint);
+        backHint = makeHint(R.drawable.ic_back, "撤回", "#DFE7FF",
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL, dp(21));
+        root.addView(backHint);
+
+        loading = new LinearLayout(this);
+        loading.setOrientation(LinearLayout.VERTICAL);
+        loading.setGravity(Gravity.CENTER);
+        loading.setPadding(dp(22), dp(14), dp(22), dp(14));
+        loading.setBackground(glass(24, true));
+        FrameLayout.LayoutParams statePanel = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        statePanel.setMargins(dp(26), 0, dp(26), 0);
+        root.addView(loading, statePanel);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(3), 0, dp(3), 0);
+        headerFrost = glassChrome(top);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP);
+        root.addView(top, tlp);
+
+        top.addView(iconControl(R.drawable.ic_back, "撤回上一张", this::undoLast),
+                new LinearLayout.LayoutParams(dp(48), -1));
+
+        counter = label("", 14, "#F9FDFF");
+        counter.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        counter.setSingleLine();
+        counter.setGravity(Gravity.CENTER);
+        tintText(counter);
+        counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
+        counter.setFocusable(true);
+        counter.setOnClickListener(v -> openFilter());
+        locationControl = counter;
+        top.addView(counter, new LinearLayout.LayoutParams(0, -1, 1));
+
+        fitControl = iconControl(R.drawable.ic_frame, "", this::togglePhotoFit);
+        top.addView(fitControl, new LinearLayout.LayoutParams(dp(48), -1));
+        updateFitControl();
+        top.addView(iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings),
+                new LinearLayout.LayoutParams(dp(48), -1));
+
         controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        controls.setPadding(dp(6), dp(4), dp(6), dp(4));
-        controls.setBackground(glass(23, true));
-        LinearLayout actions = new LinearLayout(this);
-        laterCount = addDeckAction(actions, "← 稍后", "#FFDDB1", this::commitLater);
-        markedCount = addDeckAction(actions, "↑ 待清理", "#FFD0D9", () -> commit(true));
-        savedCount = addDeckAction(actions, "↓ 已保留", "#C1F9E5", () -> commit(false));
-        controls.addView(actions);
-        LinearLayout secondary = new LinearLayout(this);
-        reviewButton = addDeckAction(secondary, "复核待清理", "#EFF7FF", this::openReview);
-        addDeckAction(secondary, "总览", "#C6F3EE", this::openOverview);
-        addDeckAction(secondary, "→ 撤回", "#D6E5FF", this::undoLast);
-        controls.addView(secondary);
-        FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        footer.setMargins(dp(12), 0, dp(12), dp(8));
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPadding(dp(4), dp(4), dp(4), dp(4));
+        footerFrost = glassChrome(controls);
+        statsReview = stat(R.drawable.ic_trash, "待清理", "#FFD4DC", this::openReview);
+        statsKeep = stat(R.drawable.ic_keep, "已保留", "#CBF9E8", () -> commit(false));
+        statsLater = stat(R.drawable.ic_later, "稍后", "#CBEAFF", this::commitLater);
+        controls.addView(statsReview, new LinearLayout.LayoutParams(0, -1, 1));
+        controls.addView(hairline(), new LinearLayout.LayoutParams(dp(1), dp(30)));
+        controls.addView(statsKeep, new LinearLayout.LayoutParams(0, -1, 1));
+        controls.addView(hairline(), new LinearLayout.LayoutParams(dp(1), dp(30)));
+        controls.addView(statsLater, new LinearLayout.LayoutParams(0, -1, 1));
+        FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, dp(62), Gravity.BOTTOM);
         root.addView(controls, footer);
 
         setContentView(boardHost);
@@ -289,22 +282,146 @@ public class MainActivity extends Activity {
             int l = insets.getSystemWindowInsetLeft(), r = insets.getSystemWindowInsetRight();
             tlp.setMargins(l + dp(14), t + dp(7), r + dp(14), 0);
             top.setLayoutParams(tlp);
-            footer.setMargins(l + dp(12), 0, r + dp(12), b + dp(8));
+            footer.setMargins(l + dp(16), 0, r + dp(16), b + dp(8));
             controls.setLayoutParams(footer);
             return insets;
         });
-        View.OnLayoutChangeListener sizeDeck = (v, l, t, r, b, ol, ot, or, ob) -> {
-            int bottom = Math.max(0, root.getHeight() - controls.getTop()) + dp(6);
-            int topEdge = top.getBottom() + dp(6);
-            if (hp.topMargin != topEdge || hp.bottomMargin != bottom
-                    || hp.leftMargin != footer.leftMargin || hp.rightMargin != footer.rightMargin) {
-                hp.setMargins(footer.leftMargin, topEdge, footer.rightMargin, bottom);
-                cardHost.setLayoutParams(hp);
-            }
-        };
-        top.addOnLayoutChangeListener(sizeDeck);
-        controls.addOnLayoutChangeListener(sizeDeck);
         root.requestApplyInsets();
+    }
+
+    private PhotoGlass glassChrome(View view) {
+        PhotoGlass frost = new PhotoGlass(view, cardHost, dp(26));
+        frost.setComplete(showAll);
+        view.setBackground(new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{frost, glass(26, false)}));
+        return frost;
+    }
+
+    private void setFrostAtRest(boolean atRest) {
+        frostAtRest = atRest;
+        if (headerFrost != null) headerFrost.setFrostVisible(atRest);
+        if (footerFrost != null) footerFrost.setFrostVisible(atRest);
+    }
+
+    private void clearFrost() {
+        frostGeneration++;
+        setFrostAtRest(false);
+        if (headerFrost != null) headerFrost.sample(null, 0, 0);
+        if (footerFrost != null) footerFrost.sample(null, 0, 0);
+    }
+
+    private void prepareFrost(ImageView target) {
+        if (target == null || !(target.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)) return;
+        Bitmap photo = ((android.graphics.drawable.BitmapDrawable) target.getDrawable()).getBitmap();
+        if (photo == null || photo.isRecycled()) return;
+        int generation = ++frostGeneration;
+        previewExecutor.execute(() -> {
+            try {
+                Bitmap tiny = PhotoGlass.makeSample(photo);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || generation != frostGeneration || target != image) return;
+                    headerFrost.sample(tiny, photo.getWidth(), photo.getHeight());
+                    footerFrost.sample(tiny, photo.getWidth(), photo.getHeight());
+                    setFrostAtRest(frostAtRest && !dragging);
+                });
+            } catch (RuntimeException ignored) {
+                // A panel still has the ordinary translucent glass tint if sampling isn't possible.
+            }
+        });
+    }
+
+    private View iconControl(int resource, String description, Runnable tap) {
+        android.widget.ImageButton view = new android.widget.ImageButton(this);
+        view.setImageResource(resource);
+        view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        view.setPadding(dp(11), dp(10), dp(11), dp(10));
+        view.setContentDescription(description);
+        view.setFocusable(true);
+        view.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 22));
+        view.setOnClickListener(v -> tap.run());
+        return view;
+    }
+
+    private View hairline() {
+        View line = new View(this);
+        GradientDrawable fade = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00FFFFFF, 0x60ECF6FF, 0x00FFFFFF});
+        line.setBackground(fade);
+        return line;
+    }
+
+    private View stat(int resource, String title, String color, Runnable tap) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setGravity(Gravity.CENTER);
+        section.setFocusable(true);
+        section.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 22));
+        section.setOnClickListener(v -> tap.run());
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER);
+        ImageView symbol = new ImageView(this);
+        symbol.setImageResource(resource);
+        symbol.setColorFilter(Color.parseColor(color));
+        line.addView(symbol, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        TextView caption = label(title, 10, color);
+        caption.setPadding(dp(4), 0, 0, 0);
+        caption.setSingleLine();
+        tintText(caption);
+        line.addView(caption);
+        section.addView(line);
+
+        TextView count = label("0", 17, "#F5FAFF");
+        count.setGravity(Gravity.CENTER);
+        count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        count.setSingleLine();
+        tintText(count);
+        section.addView(count);
+        section.setTag(count);
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return section;
+    }
+
+    private void tintText(TextView text) {
+        text.setShadowLayer(dp(3), 0, dp(1), 0xDF071323);
+    }
+
+    private void togglePhotoFit() {
+        showAll = !showAll;
+        prefs.edit().putBoolean("uncropped_photo", showAll).apply();
+        applyPhotoFit(image);
+        applyPhotoFit(nextImage);
+        headerFrost.setComplete(showAll);
+        footerFrost.setComplete(showAll);
+        updateFitControl();
+        Toast.makeText(this, showAll ? "显示完整原图" : "优先铺满屏幕", Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateFitControl() {
+        fitControl.setContentDescription(showAll ? "显示完整原图，点击切换为优先铺满"
+                : "优先铺满，点击查看完整原图");
+        fitControl.setSelected(showAll);
+    }
+
+    private void applyPhotoFit(ImageView view) {
+        if (view == null || view.getDrawable() == null) return;
+        android.graphics.drawable.Drawable bitmap = view.getDrawable();
+        boolean fill = PhotoPresentation.shouldFill(showAll, view.getWidth(), view.getHeight(),
+                bitmap.getIntrinsicWidth(), bitmap.getIntrinsicHeight());
+        ImageView.ScaleType type = fill ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER;
+        if (view.getScaleType() != type) view.setScaleType(type);
+    }
+
+    private void setScope(String value) {
+        scopeText = value;
+        updatePosition();
+    }
+
+    private void updatePosition() {
+        String position = queue.isEmpty() ? scopeText
+                : Math.min(index + 1, queue.size()) + "  /  " + queue.size();
+        counter.setText(position);
+        locationControl.setContentDescription("筛选照片，" + scopeText + "，" + position);
     }
 
     private TextView label(String text, int sp, String color) {
@@ -327,55 +444,45 @@ public class MainActivity extends Activity {
         return Glass.panel(getResources().getDisplayMetrics().density, radius, legible);
     }
 
-    private TextView addDeckAction(LinearLayout row, String title, String color, Runnable action) {
-        TextView button = makeAction(title, color, action);
-        button.setPadding(dp(2), 0, dp(2), 0);
-        button.setMaxLines(2);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-        lp.setMargins(dp(2), 0, dp(2), 0);
-        row.addView(button, lp);
-        return button;
+    private void updateSessionUi() {
+        updatePosition();
+        renderCount(statsReview, marked.size());
+        renderCount(statsKeep, kept.size());
+        renderCount(statsLater, later.size());
+        String review = "复核待清理 " + marked.size() + " 张";
+        if (trashedCount > 0) review += "，本次已移入回收站 " + trashedCount + " 张";
+        statsReview.setContentDescription(review);
+        statsKeep.setContentDescription("保留当前照片，已保留 " + kept.size() + " 张");
+        statsLater.setContentDescription("稍后整理当前照片，已有 " + later.size() + " 张");
     }
 
-    private void updateSessionUi() {
-        progress.setMax(Math.max(1, queue.size()));
-        progress.setProgress(index);
-        counter.setText(queue.isEmpty() ? "" : Math.min(index + 1, queue.size()) + " / " + queue.size());
-        markedCount.setText("↑ 待清理 " + marked.size());
-        savedCount.setText("↓ 已保留 " + kept.size());
-        laterCount.setText("← 稍后 " + later.size());
-        reviewButton.setText(trashedCount == 0 ? "复核待清理" : "复核 · 已移入 " + trashedCount);
-        markedCount.setContentDescription("标记当前照片，待清理 " + marked.size() + " 张");
-        savedCount.setContentDescription("保留当前照片，已保留 " + kept.size() + " 张");
-        laterCount.setContentDescription("稍后整理当前照片，共 " + later.size() + " 张");
+    private void renderCount(View stat, int value) {
+        TextView text = (TextView) stat.getTag();
+        String change = String.valueOf(value);
+        if (change.contentEquals(text.getText())) return;
+        text.setText(change);
+        text.animate().cancel();
+        text.setAlpha(.6f);
+        text.animate().alpha(1f).setDuration(180L).start();
     }
 
     /** 设置页：手感模式 / 灵敏度 / 关于 */
-    private AlertDialog settingsDialog;
+    private GlassSheet settingsDialog;
 
     private void openSettings() {
         ScrollView sc = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(18), dp(20), dp(14));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(22));
-        bg.setColor(Color.parseColor("#F5292C38"));
-        bg.setStroke(dp(1), Color.parseColor("#3DFFFFFF"));
-        box.setBackground(bg);
         sc.addView(box);
-
-        TextView title = new TextView(this);
-        title.setText("设置");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(19);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        box.addView(title);
 
         final TextView sensVal = settingLabel("滑动灵敏度  " + sens + "%");
         box.addView(sensVal);
         SeekBar sb = new SeekBar(this);
         sb.setMax(90);
+        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFC5F6E9));
+        sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x558FA9B9));
+        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFFF0FFF9));
         sb.setProgress(Math.max(0, Math.min(90, sens - 10)));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -405,6 +512,11 @@ public class MainActivity extends Activity {
         });
         box.addView(reset);
 
+        box.addView(settingLabel("照片整理"));
+        box.addView(makeAction("打开四堆总览", "#C6F3EE", () -> {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            openOverview();
+        }));
         box.addView(settingLabel("照片访问"));
         box.addView(settingLine("离线整理。照片与整理记录不会上传。"));
         if (Build.VERSION.SDK_INT >= 34 && accessMode == 1) {
@@ -415,15 +527,18 @@ public class MainActivity extends Activity {
             loadImages(true);
         }));
         box.addView(settingLabel("保留记录"));
-        android.widget.Switch keepSwitch = new android.widget.Switch(this);
-        keepSwitch.setText("保留后不再出现");
-        keepSwitch.setMinHeight(dp(48));
-        keepSwitch.setChecked(keepHide);
-        keepSwitch.setOnCheckedChangeListener((v, checked) -> {
-            keepHide = checked;
-            prefs.edit().putBoolean("keep_hide", checked).apply();
+        TextView keepSwitch = GlassSheet.button(this, "", true, () -> {});
+        Runnable renderKeep = () -> {
+            keepSwitch.setText(keepHide ? "✓  保留后不再出现" : "○  保留后仍可出现");
+            keepSwitch.setSelected(keepHide);
+        };
+        keepSwitch.setOnClickListener(v -> {
+            keepHide = !keepHide;
+            prefs.edit().putBoolean("keep_hide", keepHide).apply();
+            renderKeep.run();
             if (photoAccess() != 0) applyFilter();
         });
+        renderKeep.run();
         box.addView(keepSwitch);
         TextView hiddenSummary = settingLine("设为不再出现：" + keptHidden.size() + " 张");
         box.addView(hiddenSummary);
@@ -454,33 +569,11 @@ public class MainActivity extends Activity {
         });
         box.addView(repo);
 
-        TextView ok = new TextView(this);
-        ok.setText("完成");
-        ok.setTextSize(15);
-        ok.setTextColor(Color.WHITE);
-        ok.setGravity(Gravity.CENTER);
-        ok.setPadding(dp(12), dp(12), dp(12), dp(12));
-        GradientDrawable og = new GradientDrawable();
-        og.setCornerRadius(dp(16));
-        og.setColor(Color.parseColor("#4D3A7BD5"));
-        ok.setBackground(og);
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        olp.setMargins(0, dp(16), 0, 0);
-        box.addView(ok, olp);
-
-        AlertDialog dlg = new AlertDialog.Builder(this).setView(sc).create();
-        settingsDialog = dlg;
-        dlg.setOnDismissListener(d -> settingsDialog = null);
-        ok.setOnClickListener(v -> dlg.dismiss());
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        }
-        dlg.show();
-        if (dlg.getWindow() != null) {
-            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.88f);
-            dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        GlassSheet sheet = new GlassSheet(this, "设置", sc);
+        settingsDialog = sheet;
+        sheet.setOnDismissListener(d -> settingsDialog = null);
+        sheet.action("完成", true, sheet::dismiss);
+        sheet.show();
     }
 
     private TextView settingLabel(String t) {
@@ -515,9 +608,7 @@ public class MainActivity extends Activity {
         t.setMinHeight(dp(48));
         t.setMinWidth(dp(48));
         t.setPadding(dp(9), dp(4), dp(9), dp(4));
-        t.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x40FFFFFF),
-                glass(16, false), null));
+        t.setBackground(Glass.button(getResources().getDisplayMetrics().density, 16));
         t.setFocusable(true);
         t.setOnClickListener(v -> r.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -529,29 +620,18 @@ public class MainActivity extends Activity {
     /** 上滑/下滑时浮现的圆形图标 + 文字 */
     private LinearLayout makeHint(int iconRes, String label, String color, int gravity, int margin) {
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER);
-
+        box.setPadding(dp(10), dp(7), dp(10), dp(7));
+        box.setBackground(glass(22, true));
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         ImageView iv = new ImageView(this);
         iv.setImageResource(iconRes);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL);
-        g.setColor(Color.parseColor(color));
-        iv.setBackground(g);
-        iv.setPadding(dp(14), dp(14), dp(14), dp(14));
-        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(dp(56), dp(56));
-        box.addView(iv, il);
-
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextColor(Color.parseColor(color));
-        tv.setTextSize(13);
-        tv.setTypeface(null, Typeface.BOLD);
-        tv.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tl.setMargins(0, dp(6), 0, 0);
-        box.addView(tv, tl);
+        iv.setColorFilter(Color.parseColor(color));
+        box.addView(iv, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        TextView tv = label(label, 11, color);
+        tv.setPadding(dp(5), 0, 0, 0);
+        box.addView(tv);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, gravity);
@@ -740,7 +820,7 @@ public class MainActivity extends Activity {
         else if (filterScope == S_DAYS) base = "选中的 " + selDays.size() + " 天";
         else base = "全部图片";
         filterLabel = filterShot ? base + " · 仅截图" : base;
-        filterTitle.setText(filterLabel + (accessMode == 1 ? " · 部分相册" : ""));
+        setScope(filterLabel + (accessMode == 1 ? " · 部分相册" : ""));
         entrySide = DeckMotion.Direction.RIGHT;
         showNext();
     }
@@ -806,7 +886,7 @@ public class MainActivity extends Activity {
             TextView chip = makeChip(scopeNames[i]);
             chip.setOnClickListener(v -> { scopeSel[0] = scopeVals[idx]; render0[0].run(); });
             scopeChips[i] = chip;
-            scopeRow.addView(chip);
+            scopeRow.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
         }
 
         // 类型
@@ -821,7 +901,7 @@ public class MainActivity extends Activity {
             TextView chip = makeChip(typeNames[i]);
             chip.setOnClickListener(v -> { shotSel[0] = isShot; render0[0].run(); });
             typeChips[i] = chip;
-            typeRow.addView(chip);
+            typeRow.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
         }
 
         LinearLayout nav = new LinearLayout(this);
@@ -863,8 +943,8 @@ public class MainActivity extends Activity {
 
         ScrollView scroller = new ScrollView(this);
         scroller.addView(box);
-        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("筛选照片").setView(scroller)
-                .setNegativeButton("取消", null).create();
+        final GlassSheet dialog = new GlassSheet(this, "筛选照片", scroller);
+        dialog.action("取消", false, dialog::dismiss);
 
         TextView allBtn = makeFootBtn("不限日期");
         allBtn.setOnClickListener(v -> {
@@ -1033,7 +1113,7 @@ public class MainActivity extends Activity {
         t.setText(text);
         t.setTextSize(13);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(14), dp(7), dp(14), dp(7));
+        t.setPadding(dp(5), dp(8), dp(5), dp(8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, 0, dp(8), 0);
@@ -1043,41 +1123,32 @@ public class MainActivity extends Activity {
     }
 
     private void styleChip(TextView t, boolean active) {
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(14));
-        g.setColor(active ? Color.parseColor("#3A7BD5") : Color.parseColor("#2A2A34"));
-        t.setBackground(g);
-        t.setTextColor(active ? Color.WHITE : Color.parseColor("#B8B8C6"));
+        t.setBackground(active ? glass(15, false) : Glass.touch(getResources().getDisplayMetrics().density, 15));
+        t.setTextColor(active ? 0xFFE7FFF5 : 0xFFC1D3E1);
+        t.setSelected(active);
+        t.setFocusable(true);
     }
 
     private TextView makeNavBtn(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(22);
-        t.setTextColor(Color.parseColor("#7FD1FF"));
+        TextView t = label(text, 22, "#C6EBFC");
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(18), dp(2), dp(18), dp(6));
+        t.setMinWidth(dp(44));
+        t.setMinHeight(dp(43));
+        t.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 15));
+        t.setFocusable(true);
         return t;
     }
 
     private TextView makeFootBtn(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(14);
-        t.setTextColor(Color.WHITE);
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(Color.parseColor("#2A2A34"));
-        g.setCornerRadius(dp(12));
-        t.setBackground(g);
-        t.setPadding(dp(20), dp(8), dp(20), dp(8));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(6), 0, dp(6), 0);
+        TextView t = GlassSheet.button(this, text, true, () -> {});
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.setMargins(dp(3), 0, dp(3), 0);
         t.setLayoutParams(lp);
         return t;
     }
 
     private void resetDeck() {
+        clearFrost();
         dragging = false;
         pointerId = -1;
         if (card != null) card.animate().cancel();
@@ -1100,6 +1171,9 @@ public class MainActivity extends Activity {
         CardView view = new CardView(this);
         ImageView photo = new ImageView(this);
         photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        photo.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) applyPhotoFit(photo);
+        });
         photo.setContentDescription(item.name + "，" + formatMeta(item));
         view.addView(photo, new FrameLayout.LayoutParams(-1, -1));
         view.setImportantForAccessibility(isPreview ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -1114,6 +1188,7 @@ public class MainActivity extends Activity {
     }
 
     private void showNext() {
+        clearFrost();
         hideHints();
         updateSessionUi();
         if (index >= queue.size()) {
@@ -1136,7 +1211,23 @@ public class MainActivity extends Activity {
             image = (ImageView) card.getChildAt(0);
             cardHost.addView(card, new FrameLayout.LayoutParams(-1, -1));
         }
-        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        card.setContentDescription(item.name + "，" + formatMeta(item));
+        card.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host,
+                    android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        R.id.action_mark_photo, "标记待清理"));
+                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        R.id.action_board_overview, "打开四堆总览"));
+            }
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                if (host == card && action == R.id.action_mark_photo) { commit(true); return true; }
+                if (host == card && action == R.id.action_board_overview) { openOverview(); return true; }
+                return super.performAccessibilityAction(host, action, args);
+            }
+        });
         card.animate().cancel();
         card.setTranslationY(0);
         card.setRotation(0);
@@ -1156,8 +1247,12 @@ public class MainActivity extends Activity {
             loadBitmap(item, image);
         } else if (image.getDrawable() == null && Boolean.TRUE.equals(image.getTag(R.id.decode_failed))) {
             imageError.setText("无法读取该图片 · 可选「稍后」");
+            imageError.setVisibility(View.VISIBLE);
         }
-        if (promote) finishEntry(card);
+        if (promote) {
+            if (image.getDrawable() != null) prepareFrost(image);
+            finishEntry(card);
+        }
         nextCard = null;
         nextImage = null;
         if (index + 1 < queue.size()) {
@@ -1165,7 +1260,7 @@ public class MainActivity extends Activity {
             nextCard = createCard(incoming, true);
             nextImage = (ImageView) nextCard.getChildAt(0);
             cardHost.addView(nextCard, 0, new FrameLayout.LayoutParams(-1, -1));
-            nextCard.setTranslationX(deckWidth() * .64f);
+            nextCard.setTranslationX(deckWidth() * .76f);
             nextCard.setAlpha(0f);
             loadBitmap(incoming, nextImage);
         }
@@ -1175,7 +1270,8 @@ public class MainActivity extends Activity {
     private void finishEntry(CardView active) {
         awaitingEntry = false;
         active.animate().translationX(0f).translationY(0f).rotation(0f).alpha(1f)
-                .setDuration(240L).setInterpolator(new android.view.animation.DecelerateInterpolator(1.55f)).start();
+                .setDuration(265L).setInterpolator(DeckMotion::softSettle)
+                .withEndAction(() -> { if (card == active && !dragging) setFrostAtRest(true); }).start();
     }
 
     private boolean availableForReview(Item it) {
@@ -1203,36 +1299,17 @@ public class MainActivity extends Activity {
         imageError = infoView;
         infoView.setTextColor(Color.parseColor("#F2F2F7"));
         infoView.setTextSize(11);
-        GradientDrawable ig = new GradientDrawable();
-        ig.setCornerRadius(dp(11));
-        ig.setColor(Color.parseColor("#A6000000"));
-        infoView.setBackground(ig);
+        infoView.setBackground(glass(13, true));
         infoView.setPadding(dp(12), dp(6), dp(12), dp(6));
         FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.START);
-        il.setMargins(dp(10), 0, 0, dp(10));
+        il.setMargins(dp(15), 0, 0, dp(103));
         c.addView(infoView, il);
+        infoView.setVisibility(View.INVISIBLE);
         infoView.setText(formatMeta(it));
         if (image != null) image.setContentDescription(it.name + "，" + formatMeta(it));
 
-        if (it.shot) {
-            TextView badge = new TextView(this);
-            badge.setText("截图");
-            badge.setTextColor(Color.WHITE);
-            badge.setTextSize(11);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor("#D93A7BD5"));
-            bg.setCornerRadius(dp(9));
-            bg.setStroke(dp(1), Color.parseColor("#5CFFFFFF"));
-            badge.setBackground(bg);
-            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-            FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP | Gravity.END);
-            bl.setMargins(0, dp(10), dp(10), 0);
-            c.addView(badge, bl);
-        }
     }
 
     private void loadBitmap(Item item, ImageView iv) {
@@ -1286,10 +1363,15 @@ public class MainActivity extends Activity {
 
     private void bind(Bitmap bm, ImageView iv) {
         iv.setImageBitmap(bm);
+        applyPhotoFit(iv);
         iv.setTag(R.id.decode_failed, bm == null);
-        if (iv == image && card != null && awaitingEntry) finishEntry(card);
+        if (iv == image && card != null) {
+            if (bm != null) prepareFrost(iv);
+            if (awaitingEntry) finishEntry(card);
+        }
         if (bm == null && iv == image && imageError != null) {
             imageError.setText("无法读取该图片 · 可选「稍后」");
+            imageError.setVisibility(View.VISIBLE);
         }
     }
 
@@ -1310,21 +1392,25 @@ public class MainActivity extends Activity {
                     downY = event.getRawY();
                     motion = new DeckMotion(dp(12));
                     dragging = true;
-                    active.animate().cancel();
+                    active.animate().withEndAction(null).cancel();
+                    setFrostAtRest(false);
                     if (nextCard != null) nextCard.animate().cancel();
-                    active.setTranslationX(0);
+                    // Keep the interrupted card at its onscreen pose; drag deltas start from there.
+                    dragStartX = active.getTranslationX();
+                    dragStartY = active.getTranslationY();
                     active.setAlpha(1f);
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (!dragging || event.getPointerId(0) != pointerId) return true;
                     float dx = event.getRawX() - downX;
                     float dy = event.getRawY() - downY;
-                    active.setTranslationX(dx);
-                    active.setTranslationY(dy);
+                    active.setTranslationX(dragStartX + dx);
+                    active.setTranslationY(dragStartY + dy);
                     active.setRotation(Math.max(-10f, Math.min(10f, dx / dp(15))));
+                    active.rim.setAlpha(Math.round(160f * Math.min(1f, (float) Math.hypot(dx, dy) / dp(90))));
                     active.rim.tilt(dx / dp(150), dy / dp(150));
                     DeckMotion.Direction direction = motion.update(dx, dy);
-                    drawIncoming(direction, dx);
+                    drawIncoming(dx, dy);
                     showHint(direction, Math.max(Math.abs(dx), Math.abs(dy)) / dp(90));
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
@@ -1345,7 +1431,13 @@ public class MainActivity extends Activity {
                     else if (direction == DeckMotion.Direction.DOWN) commit(false);
                     else if (direction == DeckMotion.Direction.LEFT) commitLater();
                     else if (direction == DeckMotion.Direction.RIGHT && index > 0) undoLast();
-                    else settle(active);
+                    else {
+                        settle(active);
+                        if (Math.hypot(dx, dy) < dp(9) && imageError != null && image != null
+                                && image.getDrawable() != null) {
+                            imageError.setVisibility(imageError.getVisibility() == View.VISIBLE ? View.INVISIBLE : View.VISIBLE);
+                        }
+                    }
                     return true;
                 default:
                     return true;
@@ -1353,21 +1445,30 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void drawIncoming(DeckMotion.Direction direction, float dx) {
+    private void drawIncoming(float dx, float dy) {
         if (nextCard == null) return;
-        float pull = DeckMotion.peek(direction, dx, deckWidth());
-        nextCard.setTranslationX(deckWidth() * (.64f - .30f * pull));
+        float width = deckWidth();
+        float pull = DeckMotion.incomingPull(dx, dy, width, cardHost.getHeight(), dp(11));
+        nextCard.setTranslationX(width * (.76f - .39f * pull));
         nextCard.setTranslationY(0f);
-        nextCard.setAlpha(nextImage != null && nextImage.getDrawable() != null ? .62f * pull : 0f);
+        nextCard.setScaleX(.965f + .035f * pull);
+        nextCard.setScaleY(.965f + .035f * pull);
+        nextCard.setAlpha(nextImage != null && nextImage.getDrawable() != null ? .90f * pull : 0f);
     }
 
     private void settle(View view) {
         hideHints();
         if (view == null) return;
-        if (view instanceof CardView) ((CardView) view).rim.tilt(0f, 0f);
-        view.animate().translationX(0).translationY(0).rotation(0).alpha(1f).setDuration(170L).start();
+        if (view instanceof CardView) {
+            ((CardView) view).rim.setAlpha(0);
+            ((CardView) view).rim.tilt(0f, 0f);
+        }
+        view.animate().translationX(0).translationY(0).rotation(0).alpha(1f)
+                .setDuration(225L).setInterpolator(DeckMotion::softSettle)
+                .withEndAction(() -> { if (card == view && !dragging) setFrostAtRest(true); }).start();
         if (nextCard != null) {
-            nextCard.animate().translationX(deckWidth() * .64f).alpha(0f).setDuration(140L).start();
+            nextCard.animate().translationX(deckWidth() * .76f).alpha(0f).setDuration(170L)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
         }
     }
 
@@ -1414,7 +1515,7 @@ public class MainActivity extends Activity {
         if (direction == DeckMotion.Direction.LEFT) x = -width * 1.12f;
         if (direction == DeckMotion.Direction.UP) y = -height * 1.12f;
         if (direction == DeckMotion.Direction.DOWN) y = height * 1.12f;
-        old.animate().translationX(x).translationY(y).alpha(0f).setDuration(135L)
+        old.animate().translationX(x).translationY(y).alpha(0f).setDuration(175L)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator())
                 .withEndAction(() -> {
                     if (outgoing == old) {
@@ -1492,7 +1593,7 @@ public class MainActivity extends Activity {
         pileOrigins.clear();
         index = 0;
         inLater = true;
-        filterTitle.setText("稍后再看" + (accessMode == 1 ? " · 部分相册" : ""));
+        setScope("稍后再看" + (accessMode == 1 ? " · 部分相册" : ""));
         entrySide = DeckMotion.Direction.RIGHT;
         showNext();
     }
@@ -1523,7 +1624,9 @@ public class MainActivity extends Activity {
         if (accessMode == 1) box.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
         if (inLater) box.addView(makeAction("返回筛选范围", "#BFD2FF", this::applyFilter));
         else box.addView(makeAction("换个筛选范围", "#BFD2FF", this::openFilter));
-        cardHost.addView(box, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        FrameLayout.LayoutParams done = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        done.setMargins(dp(24), 0, dp(24), 0);
+        cardHost.addView(box, done);
     }
 
     private void openReview() {
@@ -1738,14 +1841,13 @@ public class MainActivity extends Activity {
         CardView(Activity a) {
             super(a);
             GradientDrawable g = new GradientDrawable();
-            g.setColor(0x36222E3D);
-            g.setCornerRadius(30 * a.getResources().getDisplayMetrics().density);
-            g.setStroke((int) (1 * a.getResources().getDisplayMetrics().density),
-                    Color.parseColor("#26FFFFFF"));
+            g.setColor(Color.TRANSPARENT);
+            g.setCornerRadius(0f);
             setBackground(g);
             // Keep photos true to color: the glass tint belongs to negative space, not the photo.
             rim = new Glass.Rim(a.getResources().getDisplayMetrics().density, 30);
             setForeground(rim);
+            rim.setAlpha(0);
             setElevation(5 * a.getResources().getDisplayMetrics().density);
             setCameraDistance(16000 * a.getResources().getDisplayMetrics().density);
             setClipToOutline(true);

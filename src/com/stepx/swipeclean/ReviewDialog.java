@@ -1,10 +1,8 @@
 package com.stepx.swipeclean;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
@@ -36,9 +34,11 @@ final class ReviewDialog {
 
     void show(List<Item> marked, Consumer<Item> onUnmark, Consumer<List<Item>> onTrash) {
         if (marked.isEmpty()) {
-            new AlertDialog.Builder(activity).setTitle("没有待清理照片")
-                    .setMessage("上滑或点「标记」把照片放进这里。原图不会被修改。")
-                    .setPositiveButton("知道了", null).show();
+            TextView explanation = label("上滑把照片放进这里。原图不会被修改。", 14, "#E3EFFC");
+            explanation.setPadding(dp(4), dp(4), dp(4), dp(8));
+            GlassSheet empty = new GlassSheet(activity, "没有待清理照片", explanation);
+            empty.action("知道了", true, empty::dismiss);
+            empty.show();
             return;
         }
         List<Item> displayed = new ArrayList<>(marked);
@@ -53,12 +53,17 @@ final class ReviewDialog {
         listView.setDivider(new ColorDrawable(0x203A4C66));
         listView.setDividerHeight(dp(1));
         layout.addView(listView, new LinearLayout.LayoutParams(-1,
-                Math.min(dp(336), activity.getResources().getDisplayMetrics().heightPixels / 2)));
+                Math.max(dp(80), Math.min(dp(336), activity.getResources().getDisplayMetrics().heightPixels - dp(345)))));
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("检查待清理照片")
-                .setView(layout).setNegativeButton("返回", null);
-        if (Build.VERSION.SDK_INT >= 30) builder.setPositiveButton("移到回收站", null);
-        AlertDialog dialog = builder.create();
+        GlassSheet dialog = new GlassSheet(activity, "复核待清理", layout);
+        dialog.action("返回", false, dialog::dismiss);
+        TextView trashAction = Build.VERSION.SDK_INT >= 30 ? dialog.action("移到回收站", true, () -> {
+            int count = Math.min(MAX_TRASH_BATCH, displayed.size());
+            if (count <= 0) return;
+            List<Item> selected = new ArrayList<>(displayed.subList(0, count));
+            dialog.dismiss();
+            onTrash.accept(selected);
+        }) : null;
         Runnable update = () -> {
             int count = displayed.size();
             if (Build.VERSION.SDK_INT < 30) {
@@ -67,7 +72,10 @@ final class ReviewDialog {
                 summary.setText(count + " 张待清理。"
                         + (count > MAX_TRASH_BATCH ? "本次提交列表前 " + MAX_TRASH_BATCH + " 张。" : "")
                         + "点缩略图可放大，取消标记不会修改原图。");
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(count > 0);
+                if (trashAction != null) {
+                    trashAction.setEnabled(count > 0);
+                    trashAction.setAlpha(count > 0 ? 1f : .4f);
+                }
             }
         };
         android.widget.BaseAdapter adapter = new android.widget.BaseAdapter() {
@@ -95,10 +103,9 @@ final class ReviewDialog {
                     preview.setContentDescription(item.name);
                     FrameLayout holder = new FrameLayout(activity);
                     holder.addView(preview, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-                    AlertDialog detail = new AlertDialog.Builder(activity).setTitle(item.name)
-                            .setView(holder)
-                            .setPositiveButton("关闭", null).create();
                     holder.setMinimumHeight(activity.getResources().getDisplayMetrics().heightPixels / 2);
+                    GlassSheet detail = new GlassSheet(activity, item.name, holder);
+                    detail.action("关闭", false, detail::dismiss);
                     detail.show();
                     previews.load(item, preview, 1400);
                 });
@@ -107,7 +114,7 @@ final class ReviewDialog {
                 details.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 details.setPadding(dp(8), 0, dp(4), 0);
                 row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-                row.addView(makeAction("取消标记", "#BFD2FF", () -> {
+                row.addView(GlassSheet.button(activity, "取消标记", false, () -> {
                     onUnmark.accept(item);
                     displayed.remove(item);
                     notifyDataSetChanged();
@@ -119,13 +126,6 @@ final class ReviewDialog {
         listView.setAdapter(adapter);
         dialog.show();
         update.run();
-        if (Build.VERSION.SDK_INT >= 30) {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                List<Item> selected = new ArrayList<>(displayed.subList(0, Math.min(MAX_TRASH_BATCH, displayed.size())));
-                dialog.dismiss();
-                onTrash.accept(selected);
-            });
-        }
     }
 
     private TextView label(String text, int sp, String color) {
@@ -134,20 +134,6 @@ final class ReviewDialog {
         t.setTextSize(sp);
         t.setTextColor(Color.parseColor(color));
         return t;
-    }
-
-    private TextView makeAction(String title, String color, Runnable action) {
-        TextView button = label(title, 13, color);
-        button.setGravity(Gravity.CENTER);
-        button.setMinHeight(dp(48));
-        button.setPadding(dp(8), 0, dp(8), 0);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(0xFF202A3A);
-        background.setCornerRadius(dp(12));
-        button.setBackground(background);
-        button.setFocusable(true);
-        button.setOnClickListener(v -> action.run());
-        return button;
     }
 
     private int dp(int value) {

@@ -12,6 +12,8 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
 
 /** Tinted optical layers over a truly transparent window, without screen capture or a global blur. */
 final class Glass {
@@ -20,18 +22,29 @@ final class Glass {
     static Drawable panel(float density, int radius, boolean legible) {
         float round = radius * density;
         GradientDrawable body = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                legible ? new int[]{0xCA28313E, 0xA1111722, 0xB3213540}
-                        : new int[]{0x6B415662, 0x4A232B39, 0x64464469});
+                legible ? new int[]{0xDB364D61, 0xC6213044, 0xD12C4853}
+                        : new int[]{0x7A83A4B8, 0x57273850, 0x84687585});
         body.setCornerRadius(round);
-        body.setStroke(Math.max(1, Math.round(density)), 0x64EBF6FE);
+        body.setStroke(Math.max(1, Math.round(density)), 0x77E2F5FF);
         GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x31FFFFFF, 0x08FFFFFF, Color.TRANSPARENT, 0x07C8FBFF});
+                new int[]{0x37FFFFFF, 0x09FFFFFF, Color.TRANSPARENT, 0x1BC8FBFF});
         sheen.setCornerRadius(Math.max(0f, round - density));
         LayerDrawable out = new LayerDrawable(new Drawable[]{body, sheen});
         int inset = Math.max(1, Math.round(density));
         out.setLayerInset(1, inset, inset, inset, inset);
         return out;
     }
+    static Drawable touch(float density, int radius) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(density * radius);
+        return new RippleDrawable(ColorStateList.valueOf(0x46D8F5FF), null, mask);
+    }
+
+    static Drawable button(float density, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x49E4FBFF), panel(density, radius, false), null);
+    }
+
     /** The highlight moves around the border with the finger; the photo pixels remain untouched. */
     static final class Rim extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

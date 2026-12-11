@@ -37,9 +37,23 @@ final class DeckMotion {
         return side == Direction.UP ? -height * .78f : side == Direction.DOWN ? height * .78f : 0f;
     }
 
-    static float peek(Direction direction, float x, float width) {
-        if (direction != Direction.LEFT || x >= 0 || width <= 0) return 0;
-        float f = Math.min(1f, -x / (width * .7f));
-        return f * f * (3f - 2f * f);
+    /** Continuous pull from the only legal neighboring card: the next one on the right. */
+    static float incomingPull(float x, float y, float width, float height, float slop) {
+        float dimension = Math.min(width, height);
+        if (dimension <= 0f) return 0f;
+        float left = Math.max(0f, -x);
+        float vertical = Math.abs(y);
+        float right = Math.max(0f, x);
+        // Ease vertical pull to zero when a right/undo gesture takes over.
+        float push = vertical * .70f * (vertical / Math.max(1f, vertical + 2f * right));
+        float travel = (float) Math.hypot(left, push);
+        float t = Math.max(0f, Math.min(1f, (travel - slop) / (dimension * .42f)));
+        return t * t * (3f - 2f * t);
+    }
+
+    static float softSettle(float input) {
+        // A small, bounded overshoot instead of a hard stop.
+        float t = Math.max(0f, Math.min(1f, input)) - 1f;
+        return 1f + t * t * (1.62f * t + .62f);
     }
 }
