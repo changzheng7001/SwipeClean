@@ -1,0 +1,66 @@
+package com.stepx.swipegallery;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+public final class GalleryLogicTest {
+    private static int checks;
+    private static void eq(Object expected, Object actual) {
+        checks++;
+        if (!expected.equals(actual)) throw new AssertionError(expected + " != " + actual);
+    }
+    public static void main(String[] args) {
+        LocalDate first = LocalDate.of(2026, 12, 11), second = first.minusDays(2), third = first.minusDays(8);
+        List<GalleryLogic.Row> rows = GalleryLogic.rows(
+                Arrays.asList(first, first, first, first, second, third, third), 3);
+        eq(7, rows.size());
+        eq(0, rows.get(0).first);
+        eq(true, rows.get(0).isHeader());
+        eq(3, rows.get(1).count);
+        eq(3, rows.get(2).first);
+        eq(1, rows.get(2).count);
+        eq(second, rows.get(3).day);
+        eq(4, rows.get(4).first);
+        eq(2, rows.get(6).count);
+        eq(0, GalleryLogic.jumpRow(rows, first.plusDays(20)));
+        eq(0, GalleryLogic.jumpRow(rows, first));
+        eq(3, GalleryLogic.jumpRow(rows, first.minusDays(1)));
+        eq(3, GalleryLogic.jumpRow(rows, second));
+        eq(5, GalleryLogic.jumpRow(rows, third.minusDays(50)));
+        eq(-1, GalleryLogic.jumpRow(Collections.emptyList(), first));
+        eq(0, GalleryLogic.rows(Collections.emptyList(), 3).size());
+        long nearMidnight = Instant.parse("2026-12-10T23:58:00Z").toEpochMilli();
+        eq(first, GalleryLogic.day(nearMidnight, ZoneId.of("Asia/Shanghai")));
+        eq(first.minusDays(1), GalleryLogic.day(nearMidnight, ZoneId.of("UTC")));
+        eq(-1, GalleryLogic.neighbor(0, -1, 3));
+        eq(1, GalleryLogic.neighbor(0, 1, 3));
+        eq(1, GalleryLogic.neighbor(2, -1, 3));
+        eq(-1, GalleryLogic.neighbor(2, 1, 3));
+        eq(-1, GalleryLogic.neighbor(-1, 1, 3));
+        eq(false, GalleryLogic.pinchReturns(.94f));
+        eq(true, GalleryLogic.pinchReturns(.82f));
+        eq(true, GalleryLogic.horizontalCommit(-100, 0, 400, 8, 850));
+        eq(false, GalleryLogic.horizontalCommit(32, -1000, 400, 8, 850));
+        eq(true, GalleryLogic.horizontalCommit(32, 1000, 400, 8, 850));
+        eq(false, GalleryLogic.horizontalCommit(10, 1000, 400, 8, 850));
+        eq(false, GalleryLogic.trashCommit(95, 950, 8, 88, 900));
+        eq(true, GalleryLogic.trashCommit(-95, 0, 8, 88, 900));
+        eq(true, GalleryLogic.trashCommit(-24, -1000, 8, 88, 900));
+        eq(false, GalleryLogic.trashCommit(-24, -500, 8, 88, 900));
+        eq(1, GalleryLogic.nextAfterRemoval(1, 3));
+        eq(1, GalleryLogic.nextAfterRemoval(2, 2));
+        eq(-1, GalleryLogic.nextAfterRemoval(0, 0));
+        eq(1, GalleryLogic.nextVisitCount(0));
+        eq(3, GalleryLogic.nextVisitCount(2));
+        eq(Integer.MAX_VALUE, GalleryLogic.nextVisitCount(Integer.MAX_VALUE));
+        eq(0, GalleryLogic.greenAlpha(0));
+        eq(true, GalleryLogic.greenAlpha(1) < GalleryLogic.greenAlpha(2));
+        eq(true, GalleryLogic.greenAlpha(2) < GalleryLogic.greenAlpha(8));
+        eq(true, GalleryLogic.greenAlpha(Integer.MAX_VALUE) < 190);
+        System.out.println("GalleryLogic: " + checks + " checks passed");
+    }
+}

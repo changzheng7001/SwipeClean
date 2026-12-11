@@ -25,11 +25,11 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{gen,classes,dex} build
 "$BT/aapt2" compile --dir res -o "$work/res.zip"
 "$BT/aapt2" link -o "$work/base.apk" -I "$PLAT" --manifest AndroidManifest.xml \
-    "$work/res.zip" --java "$work/gen" --min-sdk-version 26 --target-sdk-version 34
+    "$work/res.zip" --java "$work/gen" --min-sdk-version 30 --target-sdk-version 34
 mapfile -d '' sources < <(find src "$work/gen" -name '*.java' -print0)
 javac -g --release 8 -encoding UTF-8 -classpath "$PLAT" -d "$work/classes" "${sources[@]}"
 mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
-"$BT/d8" --release --min-api 26 --lib "$PLAT" --output "$work/dex" "${classes[@]}"
+"$BT/d8" --release --min-api 30 --lib "$PLAT" --output "$work/dex" "${classes[@]}"
 python3 - "$work" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -45,9 +45,9 @@ if [[ -n ${KEYSTORE:-} ]]; then
     "$BT/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$KS_ALIAS" \
         --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out "$work/signed.apk" "$work/aligned.apk"
     "$BT/apksigner" verify "$work/signed.apk"
-    mv -- "$work/signed.apk" build/SwipeClean.apk
-    printf '%s\n' build/SwipeClean.apk
+    mv -- "$work/signed.apk" build/SwipeGallery.apk
+    printf '%s\n' build/SwipeGallery.apk
 else
-    mv -- "$work/aligned.apk" build/SwipeClean-unsigned.apk
-    printf '%s\n' build/SwipeClean-unsigned.apk
+    mv -- "$work/aligned.apk" build/SwipeGallery-unsigned.apk
+    printf '%s\n' build/SwipeGallery-unsigned.apk
 fi

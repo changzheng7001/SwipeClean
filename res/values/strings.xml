@@ -1,11 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">划图清理</string>
-    <item type="id" name="decode_failed" />
-    <item type="id" name="action_mark_photo" />
-    <item type="id" name="action_board_overview" />
-    <item type="id" name="open_trash_stack" />
-    <item type="id" name="open_keep_stack" />
-    <item type="id" name="open_later_stack" />
-    <item type="id" name="open_incoming_stack" />
+    <string name="app_name">划片图库</string>
 </resources>

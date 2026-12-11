@@ -20,12 +20,11 @@ mkdir -p "$work"/{gen,classes,tests,dex}
 "$aapt" compile --dir res -o "$work/res.zip"
 "$aapt" link --static-lib -o "$work/linked-res.zip" -I "$platform" \
     --manifest AndroidManifest.xml "$work/res.zip" \
-    --java "$work/gen" --min-sdk-version 26 --target-sdk-version 34
+    --java "$work/gen" --min-sdk-version 30 --target-sdk-version 34
 mapfile -d '' sources < <(find src "$work/gen" -name '*.java' -print0)
 javac -g --release 8 -Xlint:-options -encoding UTF-8 -classpath "$platform" -d "$work/classes" "${sources[@]}"
 javac -g --release 8 -Xlint:-options -encoding UTF-8 -classpath "$work/classes" \
-    -d "$work/tests" tests/com/stepx/swipeclean/*Test.java
+    -d "$work/tests" tests/com/stepx/swipegallery/*Test.java
 mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
-"$(dirname -- "$aapt")/d8" --release --min-api 26 --lib "$platform" --output "$work/dex" "${classes[@]}"
-java -classpath "$work/classes:$work/tests" com.stepx.swipeclean.ReviewStateTest
-java -classpath "$work/classes:$work/tests" com.stepx.swipeclean.DeckAndCalendarTest
+"$(dirname -- "$aapt")/d8" --release --min-api 30 --lib "$platform" --output "$work/dex" "${classes[@]}"
+java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.GalleryLogicTest

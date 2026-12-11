@@ -10,4 +10,12 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+    <style name="GalleryDatePicker" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:datePickerStyle">@style/GalleryDatePickerWidget</item>
+        <item name="android:colorAccent">#A3E6CE</item>
+    </style>
+    <style name="GalleryDatePickerWidget" parent="android:style/Widget.Material.DatePicker">
+        <item name="android:datePickerMode">spinner</item>
+        <item name="android:calendarViewShown">false</item>
+    </style>
 </resources>
