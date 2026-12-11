@@ -30,6 +30,7 @@ final class BoardView extends View {
     private final ScaleGestureDetector scale;
     private final boolean demo;
     private final Runnable exit;
+    private java.util.function.IntConsumer stackTap;
     private float zoom = .95f;
     private float panX, panY;
     private ValueAnimator demoAnimation;
@@ -57,11 +58,15 @@ final class BoardView extends View {
                 }
                 return true;
             }
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (demo || multiTouch || stackTap == null) return false;
+                int slot = slotAt(e);
+                if (slot <= BoardGeometry.CENTER) return false;
+                stackTap.accept(slot);
+                return true;
+            }
             @Override public boolean onDoubleTap(MotionEvent e) {
-                float factor = fit() * zoom;
-                float x = BoardGeometry.pixelToWorld(e.getX(), getWidth() / 2f + panX, factor);
-                float y = BoardGeometry.pixelToWorld(e.getY(), getHeight() / 2f + panY, factor);
-                if (!multiTouch && BoardGeometry.isBlank(x, y)) {
+                if (!multiTouch && slotAt(e) < 0) {
                     if (demo) playDemo(); else performClick();
                 }
                 return true;
@@ -88,6 +93,33 @@ final class BoardView extends View {
         scale.setQuickScaleEnabled(false);
     }
 
+    private int slotAt(MotionEvent e) {
+        float factor = fit() * zoom;
+        return BoardGeometry.hit(
+                BoardGeometry.pixelToWorld(e.getX(), getWidth() / 2f + panX, factor),
+                BoardGeometry.pixelToWorld(e.getY(), getHeight() / 2f + panY, factor));
+    }
+
+    void setStackAction(java.util.function.IntConsumer action) { stackTap = action; }
+
+    @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        if (demo || stackTap == null) return;
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(R.id.open_trash_stack, "打开待清理复核"));
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(R.id.open_keep_stack, "打开已保留复核"));
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(R.id.open_later_stack, "处理稍后"));
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(R.id.open_incoming_stack, "查看待递入"));
+    }
+
+    @Override public boolean performAccessibilityAction(int action, android.os.Bundle args) {
+        if (!demo && stackTap != null) {
+            int slot = action == R.id.open_trash_stack ? BoardGeometry.TRASH : action == R.id.open_keep_stack ? BoardGeometry.KEEP
+                    : action == R.id.open_later_stack ? BoardGeometry.LATER : action == R.id.open_incoming_stack ? BoardGeometry.INCOMING : -1;
+            if (slot >= 0) { stackTap.accept(slot); return true; }
+        }
+        return super.performAccessibilityAction(action, args);
+    }
+
     private boolean scaleInProgress() { return scale != null && scale.isInProgress(); }
 
     void setStack(int slot, int count) {
@@ -108,7 +140,7 @@ final class BoardView extends View {
         } else {
             setContentDescription("照片总览，待清理 " + counts[1] + "，保留 " + counts[2]
                     + "，稍后 " + counts[3] + "，待递入 " + counts[4]
-                    + "。双击空白返回划卡。");
+                    + "。点牌堆进入，双击空白返回划卡。");
         }
     }
 

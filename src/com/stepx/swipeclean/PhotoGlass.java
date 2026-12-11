@@ -14,6 +14,7 @@ import android.view.View;
 final class PhotoGlass extends Drawable {
     private final View anchor, viewport;
     private final float radius;
+    private final int[] anchorLocation = new int[2], viewportLocation = new int[2];
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF imageRect = new RectF();
     private final Path mask = new Path();
@@ -52,8 +53,10 @@ final class PhotoGlass extends Drawable {
         float scale = PhotoPresentation.shouldFill(complete, w, h, imageWidth, imageHeight)
                 ? Math.max(sx, sy) : Math.min(sx, sy);
         float width = imageWidth * scale, height = imageHeight * scale;
-        float x = (w - width) / 2f - anchor.getLeft();
-        float y = (h - height) / 2f - anchor.getTop();
+        anchor.getLocationInWindow(anchorLocation);
+        viewport.getLocationInWindow(viewportLocation);
+        float x = (w - width) / 2f + viewportLocation[0] - anchorLocation[0];
+        float y = (h - height) / 2f + viewportLocation[1] - anchorLocation[1];
         imageRect.set(x, y, x + width, y + height);
         if (!RectF.intersects(imageRect, new RectF(getBounds()))) return;
         mask.reset();

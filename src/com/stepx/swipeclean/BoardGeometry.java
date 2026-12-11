@@ -12,13 +12,15 @@ final class BoardGeometry {
     static float width(int slot) { return slot == CENTER ? 104f : 86f; }
     static float height(int slot) { return slot == CENTER ? 110f : 84f; }
 
-    static boolean isBlank(float x, float y) {
+    static boolean isBlank(float x, float y) { return hit(x, y) < 0; }
+
+    static int hit(float x, float y) {
         for (int slot = 0; slot < SLOTS; slot++) {
             float w = width(slot) / 2f, h = height(slot) / 2f;
             if (x >= x(slot) - w - 9f && x <= x(slot) + w + 16f
-                    && y >= y(slot) - h - 8f && y <= y(slot) + h + 32f) return false;
+                    && y >= y(slot) - h - 8f && y <= y(slot) + h + 32f) return slot;
         }
-        return true;
+        return -1;
     }
 
     static boolean isInwardPinch(float startingSpan, float span, float minimumTravel) {

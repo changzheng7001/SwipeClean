@@ -71,6 +71,39 @@ final class DeckAndCalendarTest {
         check(!BoardGeometry.isInwardPinch(160, 209, 18), "outward pinch doesn't open overview");
         check(BoardGeometry.clampZoom(.1f) == .62f && BoardGeometry.clampZoom(3f) == 1.8f,
                 "zoom has bounded extent");
+        check(DeckMotion.undoPull(40, 0, 300, 10) > 0f, "undo previews before commit");
+        check(DeckMotion.undoPull(40, 100, 300, 10) == 0f, "vertical motion doesn't preview undo");
+        check(DeckMotion.undoPull(145, 0, 300, 10) == 1f, "right pull can reach destination");
+        check(DeckMotion.undoPull(-60, 0, 300, 10) == 0f, "left motion doesn't preview undo");
+
+        ChromeLayout layout = new ChromeLayout(null);
+        check(layout.row(ChromeLayout.TOP).equals(Arrays.asList("undo", "filter", "frame", "settings")), "default top");
+        check(layout.row(ChromeLayout.HIDDEN).size() == 2, "optional tools begin hidden");
+        layout.move("undo", ChromeLayout.BOTTOM, null);
+        layout.move("review", ChromeLayout.BOTTOM, "undo");
+        layout.move("board", ChromeLayout.BOTTOM, "review");
+        check(layout.row(ChromeLayout.BOTTOM).equals(Arrays.asList("board", "review", "undo")), "drag and reorder bottom tools");
+        check(new ChromeLayout(layout.save()).save().equals(layout.save()), "layout round trip");
+        layout.move("settings", ChromeLayout.HIDDEN, null);
+        check(layout.zone("settings") == ChromeLayout.TOP, "settings cannot become inaccessible");
+        ChromeLayout bad = new ChromeLayout("undo,unknown:undo,review:settings,board");
+        check(bad.row(ChromeLayout.TOP).equals(Arrays.asList("undo", "settings")), "normalizes unknown and duplicate tools");
+        check(bad.row(ChromeLayout.BOTTOM).equals(Arrays.asList("review")), "keeps valid optional tool");
+
+        java.util.Map<String, Integer> live = new java.util.HashMap<>();
+        live.put("seen", 10); live.put("current", 20); live.put("next", 30); live.put("new", 40);
+        DeckCheckpoint.Restored<Integer> r = DeckCheckpoint.restore(
+                Arrays.asList("seen", "removed-earlier", "current", "removed-later", "next"), 2, live);
+        check(r.cards.equals(Arrays.asList(10, 20, 30)), "restore excludes unavailable and unqueued cards");
+        check(r.index == 1 && r.cards.get(r.index) == 20, "resume the same photo when a processed card is removed");
+        check(DeckCheckpoint.restore(Arrays.asList("seen", "gone", "next"), 1, live).index == 1,
+                "resume the next available photo if the current photo disappeared");
+        check(DeckCheckpoint.restore(Arrays.asList("seen", "next"), 2, live).index == 2,
+                "preserve an already finished deck");
+        check(BoardGeometry.hit(-137, 0) == BoardGeometry.LATER, "left pile routes to later");
+        check(BoardGeometry.hit(137, 54) == BoardGeometry.INCOMING, "right pile label routes to incoming");
+        check(BoardGeometry.hit(0, -145) == BoardGeometry.TRASH, "top pile routes to trash");
+        check(BoardGeometry.hit(0, 145) == BoardGeometry.KEEP, "bottom pile routes to keep");
         System.out.println("Deck/Calendar: " + checked + " checks passed.");
     }
 

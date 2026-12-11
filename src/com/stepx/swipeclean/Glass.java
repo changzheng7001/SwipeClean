@@ -34,6 +34,17 @@ final class Glass {
         out.setLayerInset(1, inset, inset, inset, inset);
         return out;
     }
+    static Drawable contrast(float density, int radius) {
+        GradientDrawable backing = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xD1324659, 0xC20A1421, 0xD0203648});
+        backing.setCornerRadius(radius * density);
+        backing.setStroke(Math.max(1, Math.round(density)), 0xA0E6F6FF);
+        GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x25FFFFFF, 0x00FFFFFF, 0x10D1F1FF});
+        sheen.setCornerRadius(radius * density);
+        return new LayerDrawable(new Drawable[]{backing, sheen});
+    }
+
     static Drawable touch(float density, int radius) {
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(Color.WHITE);

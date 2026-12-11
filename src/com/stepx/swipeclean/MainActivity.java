@@ -68,12 +68,32 @@ public class MainActivity extends Activity {
 
     private CardView nextCard;
     private ImageView nextImage;
+    private CardView undoPreview;
+    private ImageView undoImage;
+    private float undoPull;
+    private Bitmap recentUndoBitmap;
+    private String recentUndoKey;
+    private final java.util.Set<String> priorKept = new java.util.HashSet<>();
+    private FocusedLater focusedLater;
+    private final class FocusedLater {
+        final List<String> keys = DeckCheckpoint.keys(queue, item -> item.key);
+        final int progress = index;
+        final String label = scopeText;
+        final java.util.Map<String, ReviewState.Decision> decisions = new java.util.HashMap<>(priorDecisions);
+        final java.util.Map<String, DeckMotion.Direction> origins = new java.util.HashMap<>(pileOrigins);
+        final java.util.Set<String> retained = new java.util.HashSet<>(priorKept);
+        final java.util.Set<String> touched = new java.util.HashSet<>();
+    }
     private TextView counter;
     private View locationControl;
     private View fitControl;
     private View statsReview, statsKeep, statsLater;
     private String scopeText = "全部图片";
-    private boolean showAll;
+    private boolean insetDeck;
+    private int hintStyle;
+    private ChromeLayout chromeLayout;
+    private LinearLayout topTools, bottomTools, bottomChrome;
+    private int safeTop, safeBottom, safeLeft, safeRight;
     private PhotoGlass headerFrost, footerFrost;
     private int frostGeneration;
     private boolean frostAtRest;
@@ -119,7 +139,9 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = getSharedPreferences("swipeclean", MODE_PRIVATE);
         sens = prefs.getInt("sens", 60);
-        showAll = prefs.getBoolean("uncropped_photo", false);
+        insetDeck = prefs.getBoolean("inset_deck_v2", prefs.getBoolean("uncropped_photo", false));
+        hintStyle = Math.max(0, Math.min(2, prefs.getInt("swipe_hint_style", 0)));
+        chromeLayout = new ChromeLayout(prefs.getString("tools_layout", null));
         keptHidden = new java.util.HashSet<>(prefs.getStringSet("kept_hidden", new java.util.HashSet<>()));
         keepHide = prefs.getBoolean("keep_hide", true);
         filterShot = prefs.getBoolean("filter_shot", false);
@@ -152,6 +174,7 @@ public class MainActivity extends Activity {
             if (mode != 0) loadImages();
             else {
                 closeOverview();
+                focusedLater = null;
                 loadGeneration++;
                 loadingLibrary = false;
                 cache.evictAll();
@@ -224,32 +247,18 @@ public class MainActivity extends Activity {
         statePanel.setMargins(dp(26), 0, dp(26), 0);
         root.addView(loading, statePanel);
 
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(3), 0, dp(3), 0);
-        headerFrost = glassChrome(top);
+        topTools = toolRow();
+        headerFrost = glassChrome(topTools);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP);
-        root.addView(top, tlp);
+        root.addView(topTools, tlp);
 
-        top.addView(iconControl(R.drawable.ic_back, "撤回上一张", this::undoLast),
-                new LinearLayout.LayoutParams(dp(48), -1));
-
-        counter = label("", 14, "#F9FDFF");
-        counter.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        counter.setSingleLine();
-        counter.setGravity(Gravity.CENTER);
-        tintText(counter);
-        counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
-        counter.setFocusable(true);
-        counter.setOnClickListener(v -> openFilter());
-        locationControl = counter;
-        top.addView(counter, new LinearLayout.LayoutParams(0, -1, 1));
-
-        fitControl = iconControl(R.drawable.ic_frame, "", this::togglePhotoFit);
-        top.addView(fitControl, new LinearLayout.LayoutParams(dp(48), -1));
-        updateFitControl();
-        top.addView(iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings),
-                new LinearLayout.LayoutParams(dp(48), -1));
+        bottomChrome = new LinearLayout(this);
+        bottomChrome.setOrientation(LinearLayout.VERTICAL);
+        bottomTools = toolRow();
+        bottomTools.setBackground(glass(25, true));
+        LinearLayout.LayoutParams low = new LinearLayout.LayoutParams(-1, dp(48));
+        low.bottomMargin = dp(6);
+        bottomChrome.addView(bottomTools, low);
 
         controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER_VERTICAL);
@@ -263,8 +272,10 @@ public class MainActivity extends Activity {
         controls.addView(statsKeep, new LinearLayout.LayoutParams(0, -1, 1));
         controls.addView(hairline(), new LinearLayout.LayoutParams(dp(1), dp(30)));
         controls.addView(statsLater, new LinearLayout.LayoutParams(0, -1, 1));
-        FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, dp(62), Gravity.BOTTOM);
-        root.addView(controls, footer);
+        bottomChrome.addView(controls, new LinearLayout.LayoutParams(-1, dp(62)));
+        FrameLayout.LayoutParams footer = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        root.addView(bottomChrome, footer);
+        renderToolbars();
 
         setContentView(boardHost);
         android.view.Window win = getWindow();
@@ -278,22 +289,107 @@ public class MainActivity extends Activity {
         win.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int t = insets.getSystemWindowInsetTop(), b = insets.getSystemWindowInsetBottom();
-            int l = insets.getSystemWindowInsetLeft(), r = insets.getSystemWindowInsetRight();
-            tlp.setMargins(l + dp(14), t + dp(7), r + dp(14), 0);
-            top.setLayoutParams(tlp);
-            footer.setMargins(l + dp(16), 0, r + dp(16), b + dp(8));
-            controls.setLayoutParams(footer);
+            safeTop = insets.getSystemWindowInsetTop();
+            safeBottom = insets.getSystemWindowInsetBottom();
+            safeLeft = insets.getSystemWindowInsetLeft();
+            safeRight = insets.getSystemWindowInsetRight();
+            tlp.setMargins(safeLeft + dp(14), safeTop + dp(7), safeRight + dp(14), 0);
+            topTools.setLayoutParams(tlp);
+            footer.setMargins(safeLeft + dp(16), 0, safeRight + dp(16), safeBottom + dp(8));
+            bottomChrome.setLayoutParams(footer);
+            updateDeckBounds();
             return insets;
         });
+        View.OnLayoutChangeListener deckBounds = (v, l, t, r, b, ol, ot, or, ob) -> updateDeckBounds();
+        topTools.addOnLayoutChangeListener(deckBounds);
+        bottomChrome.addOnLayoutChangeListener(deckBounds);
+        root.addOnLayoutChangeListener(deckBounds);
         root.requestApplyInsets();
+    }
+
+    private LinearLayout toolRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(3), 0, dp(3), 0);
+        return row;
+    }
+
+    private void renderToolbars() {
+        counter = null;
+        locationControl = null;
+        fitControl = null;
+        renderTools(topTools, ChromeLayout.TOP);
+        renderTools(bottomTools, ChromeLayout.BOTTOM);
+        updateFitControl();
+        updatePosition();
+        scene.post(this::updateDeckBounds);
+    }
+
+    private void renderTools(LinearLayout row, int zone) {
+        row.removeAllViews();
+        List<String> order = chromeLayout.row(zone);
+        row.setVisibility(order.isEmpty() ? View.GONE : View.VISIBLE);
+        for (String key : order) {
+            View button;
+            switch (key) {
+                case ChromeLayout.UNDO: button = iconControl(R.drawable.ic_back, "撤回上一张", this::undoLast); break;
+                case ChromeLayout.BOARD: button = iconControl(R.drawable.ic_overview, "四堆总览", this::openOverview); break;
+                case ChromeLayout.REVIEW: button = iconControl(R.drawable.ic_review, "复核待清理", this::openReview); break;
+                case ChromeLayout.FRAME:
+                    fitControl = iconControl(R.drawable.ic_frame, "", this::togglePhotoFit);
+                    button = fitControl;
+                    break;
+                case ChromeLayout.FILTER:
+                    counter = label("", 14, "#FFFFFF");
+                    counter.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    counter.setSingleLine();
+                    counter.setGravity(Gravity.CENTER);
+                    tintText(counter);
+                    counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
+                    counter.setFocusable(true);
+                    counter.setOnClickListener(v -> openFilter());
+                    locationControl = counter;
+                    button = counter;
+                    break;
+                default: button = iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings);
+            }
+            button.setOnLongClickListener(v -> { openLayoutEditor(); return true; });
+            row.addView(button, new LinearLayout.LayoutParams(0, -1, key.equals(ChromeLayout.FILTER) ? 1.35f : 1f));
+        }
+    }
+
+    private void openLayoutEditor() {
+        if (settingsDialog != null) settingsDialog.dismiss();
+        ChromeEditor.show(this, chromeLayout, layout -> {
+            chromeLayout = layout;
+            prefs.edit().putString("tools_layout", layout.save()).apply();
+            renderToolbars();
+        });
+    }
+
+    private void updateDeckBounds() {
+        if (scene == null || cardHost == null || topTools == null || bottomChrome == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) cardHost.getLayoutParams();
+        int left = insetDeck ? safeLeft + dp(12) : 0;
+        int right = insetDeck ? safeRight + dp(12) : 0;
+        int top = insetDeck ? (topTools.getVisibility() == View.VISIBLE
+                ? Math.max(safeTop, topTools.getBottom()) : safeTop) + dp(8) : 0;
+        int bottom = insetDeck ? Math.max(safeBottom,
+                scene.getHeight() - bottomChrome.getTop()) + dp(8) : 0;
+        if (scene.getHeight() > 0 && top + bottom > scene.getHeight() - dp(80)) {
+            top = safeTop;
+            bottom = safeBottom;
+        }
+        if (lp.leftMargin == left && lp.rightMargin == right && lp.topMargin == top && lp.bottomMargin == bottom) return;
+        lp.setMargins(left, top, right, bottom);
+        cardHost.setLayoutParams(lp);
     }
 
     private PhotoGlass glassChrome(View view) {
         PhotoGlass frost = new PhotoGlass(view, cardHost, dp(26));
-        frost.setComplete(showAll);
+        frost.setComplete(insetDeck);
         view.setBackground(new android.graphics.drawable.LayerDrawable(
-                new android.graphics.drawable.Drawable[]{frost, glass(26, false)}));
+                new android.graphics.drawable.Drawable[]{frost, Glass.contrast(getResources().getDisplayMetrics().density, 26)}));
         return frost;
     }
 
@@ -333,6 +429,7 @@ public class MainActivity extends Activity {
     private View iconControl(int resource, String description, Runnable tap) {
         android.widget.ImageButton view = new android.widget.ImageButton(this);
         view.setImageResource(resource);
+        view.setColorFilter(Color.WHITE);
         view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         view.setPadding(dp(11), dp(10), dp(11), dp(10));
         view.setContentDescription(description);
@@ -361,9 +458,9 @@ public class MainActivity extends Activity {
         line.setGravity(Gravity.CENTER);
         ImageView symbol = new ImageView(this);
         symbol.setImageResource(resource);
-        symbol.setColorFilter(Color.parseColor(color));
+        symbol.setColorFilter(0xFFFFFFFF);
         line.addView(symbol, new LinearLayout.LayoutParams(dp(14), dp(14)));
-        TextView caption = label(title, 10, color);
+        TextView caption = label(title, 11, "#FFFFFF");
         caption.setPadding(dp(4), 0, 0, 0);
         caption.setSingleLine();
         tintText(caption);
@@ -383,30 +480,37 @@ public class MainActivity extends Activity {
     }
 
     private void tintText(TextView text) {
-        text.setShadowLayer(dp(3), 0, dp(1), 0xDF071323);
+        text.setShadowLayer(dp(3), 0, dp(1), 0xFF050B13);
     }
 
     private void togglePhotoFit() {
-        showAll = !showAll;
-        prefs.edit().putBoolean("uncropped_photo", showAll).apply();
+        insetDeck = !insetDeck;
+        prefs.edit().putBoolean("inset_deck_v2", insetDeck).apply();
+        updateDeckBounds();
         applyPhotoFit(image);
         applyPhotoFit(nextImage);
-        headerFrost.setComplete(showAll);
-        footerFrost.setComplete(showAll);
+        applyPhotoFit(undoImage);
+        headerFrost.setComplete(insetDeck);
+        footerFrost.setComplete(insetDeck);
         updateFitControl();
-        Toast.makeText(this, showAll ? "显示完整原图" : "优先铺满屏幕", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, insetDeck ? "留边布局：照片在控件之间" : "铺满布局：照片延伸到屏幕边缘",
+                Toast.LENGTH_SHORT).show();
     }
 
     private void updateFitControl() {
-        fitControl.setContentDescription(showAll ? "显示完整原图，点击切换为优先铺满"
-                : "优先铺满，点击查看完整原图");
-        fitControl.setSelected(showAll);
+        if (fitControl == null) return;
+        fitControl.setContentDescription(insetDeck ? "当前为留边布局，点按切换铺满"
+                : "当前为铺满布局，点按切换留边");
+        fitControl.setSelected(insetDeck);
+        fitControl.setAlpha(1f);
+        fitControl.setBackground(insetDeck ? Glass.button(getResources().getDisplayMetrics().density, 22)
+                : Glass.touch(getResources().getDisplayMetrics().density, 22));
     }
 
     private void applyPhotoFit(ImageView view) {
         if (view == null || view.getDrawable() == null) return;
         android.graphics.drawable.Drawable bitmap = view.getDrawable();
-        boolean fill = PhotoPresentation.shouldFill(showAll, view.getWidth(), view.getHeight(),
+        boolean fill = PhotoPresentation.shouldFill(insetDeck, view.getWidth(), view.getHeight(),
                 bitmap.getIntrinsicWidth(), bitmap.getIntrinsicHeight());
         ImageView.ScaleType type = fill ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER;
         if (view.getScaleType() != type) view.setScaleType(type);
@@ -418,6 +522,7 @@ public class MainActivity extends Activity {
     }
 
     private void updatePosition() {
+        if (counter == null || locationControl == null) return;
         String position = queue.isEmpty() ? scopeText
                 : Math.min(index + 1, queue.size()) + "  /  " + queue.size();
         counter.setText(position);
@@ -512,7 +617,26 @@ public class MainActivity extends Activity {
         });
         box.addView(reset);
 
+        box.addView(settingLabel("界面"));
+        box.addView(makeAction("自定义工具栏", "#FFFFFF", this::openLayoutEditor));
+        box.addView(makeAction("切换留边 / 铺满布局", "#FFFFFF", () -> {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            togglePhotoFit();
+        }));
+        String[] hints = {"划动提示：玻璃标签", "划动提示：仅图标", "划动提示：关闭"};
+        TextView hintOption = makeAction(hints[hintStyle], "#FFFFFF", () -> {});
+        hintOption.setOnClickListener(v -> {
+            hintStyle = (hintStyle + 1) % hints.length;
+            prefs.edit().putInt("swipe_hint_style", hintStyle).apply();
+            hintOption.setText(hints[hintStyle]);
+            hideHints();
+        });
+        box.addView(hintOption);
         box.addView(settingLabel("照片整理"));
+        box.addView(makeAction("打开照片筛选", "#FFFFFF", () -> {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            openFilter();
+        }));
         box.addView(makeAction("打开四堆总览", "#C6F3EE", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             openOverview();
@@ -580,7 +704,7 @@ public class MainActivity extends Activity {
         TextView v = new TextView(this);
         v.setText(t);
         v.setTextSize(12);
-        v.setTextColor(Color.parseColor("#9A9AA8"));
+        v.setTextColor(0xFFD7E4F2);
         v.setPadding(0, dp(16), 0, dp(7));
         return v;
     }
@@ -732,15 +856,17 @@ public class MainActivity extends Activity {
                     for (Item item : kept) saved.add(item.key);
                     kept.clear();
                     for (Item it : photos) {
-                        if (saved.contains(it.key)) kept.add(it);
                         ReviewState.Decision decision = reviewState.get(it.key);
+                        if (decision == null && (saved.contains(it.key) || keptHidden.contains(it.key)
+                                || keptHidden.contains(legacyUri(it)))) kept.add(it);
                         if (decision == ReviewState.Decision.MARKED) marked.add(it);
                         else if (decision == ReviewState.Decision.LATER) later.add(it);
                     }
                     loading.setVisibility(View.GONE);
                     cardHost.setVisibility(View.VISIBLE);
                     controls.setEnabled(true);
-                    if (replaying) replayLater(); else applyFilter();
+                    if (focusedLater != null && clearLater) finishFocusedLater(false);
+                    else if (replaying) replayLater(); else applyFilter();
                     if (clearLater) Toast.makeText(this,
                             "已刷新相册，稍后堆已清空（" + cleared + " 张）", Toast.LENGTH_SHORT).show();
                     if (overview != null) refreshOverview();
@@ -772,6 +898,7 @@ public class MainActivity extends Activity {
 
     private void applyFilter() {
         if (loadingLibrary) return;
+        if (focusedLater != null) finishFocusedLater(false);
         inLater = false;
         // Leave a replay without losing any photos that were sitting in its incoming deck.
         later.clear();
@@ -780,6 +907,7 @@ public class MainActivity extends Activity {
         }
         resetDeck();
         priorDecisions.clear();
+        priorKept.clear();
         pileOrigins.clear();
         java.util.Set<String> days = new java.util.HashSet<>();
         for (int day : selDays) days.add(Integer.toString(day));
@@ -852,6 +980,7 @@ public class MainActivity extends Activity {
     }
 
     private void openFilter() {
+        if (focusedLater != null) finishFocusedLater(false);
         if (loadingLibrary || photoAccess() == 0) return;
         int y, m;
         if (filterScope != S_ALL && filterYear > 0 && filterMonth > 0) { y = filterYear; m = filterMonth; }
@@ -1153,6 +1282,7 @@ public class MainActivity extends Activity {
         pointerId = -1;
         if (card != null) card.animate().cancel();
         if (nextCard != null) nextCard.animate().cancel();
+        removeUndoPreview();
         if (outgoing != null) {
             View old = outgoing;
             outgoing = null;
@@ -1162,6 +1292,8 @@ public class MainActivity extends Activity {
         cardHost.removeAllViews();
         card = nextCard = null;
         image = nextImage = null;
+        recentUndoBitmap = null;
+        recentUndoKey = null;
         imageError = null;
         entrySide = DeckMotion.Direction.NONE;
         awaitingEntry = false;
@@ -1192,6 +1324,10 @@ public class MainActivity extends Activity {
         hideHints();
         updateSessionUi();
         if (index >= queue.size()) {
+            if (focusedLater != null) {
+                finishFocusedLater(true);
+                return;
+            }
             entrySide = DeckMotion.Direction.NONE;
             awaitingEntry = false;
             card = nextCard = null;
@@ -1229,7 +1365,7 @@ public class MainActivity extends Activity {
             }
         });
         card.animate().cancel();
-        card.setTranslationY(0);
+        if (!promote) card.setTranslationY(0);
         card.setRotation(0);
         card.setScaleX(1f);
         card.setScaleY(1f);
@@ -1264,6 +1400,7 @@ public class MainActivity extends Activity {
             nextCard.setAlpha(0f);
             loadBitmap(incoming, nextImage);
         }
+        prepareUndoPreview();
         installGesture();
     }
 
@@ -1284,11 +1421,16 @@ public class MainActivity extends Activity {
                 android.content.ContentUris.parseId(it.uri)).toString();
     }
 
-    private void hideKept(String uri) {
-        if (!keepHide) return;
-        if (keptHidden.add(uri)) {
-            prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
+    private void setKept(Item item, boolean record) {
+        kept.remove(item);
+        boolean changed = keptHidden.remove(legacyUri(item));
+        if (record) {
+            kept.add(item);
+            changed |= keptHidden.add(item.key);
+        } else {
+            changed |= keptHidden.remove(item.key);
         }
+        if (changed) prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
     }
 
     private TextView imageError;
@@ -1325,9 +1467,10 @@ public class MainActivity extends Activity {
         pool_exec.execute(() -> {
             Bitmap bm = decode(u, 2000);
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || !key.equals(iv.getTag()) || (iv != image && iv != nextImage)) return;
+                if (isFinishing() || isDestroyed() || !key.equals(iv.getTag()) || (iv != image && iv != nextImage && iv != undoImage)) return;
                 if (bm != null) cache.put(key, bm);
                 bind(bm, iv);
+                if (iv == undoImage && undoPull > 0f && previousOrigin() != null) poseUndo(previousOrigin(), undoPull);
             });
         });
     }
@@ -1395,6 +1538,7 @@ public class MainActivity extends Activity {
                     active.animate().withEndAction(null).cancel();
                     setFrostAtRest(false);
                     if (nextCard != null) nextCard.animate().cancel();
+                    if (undoPreview != null) undoPreview.animate().cancel();
                     // Keep the interrupted card at its onscreen pose; drag deltas start from there.
                     dragStartX = active.getTranslationX();
                     dragStartY = active.getTranslationY();
@@ -1410,7 +1554,9 @@ public class MainActivity extends Activity {
                     active.rim.setAlpha(Math.round(160f * Math.min(1f, (float) Math.hypot(dx, dy) / dp(90))));
                     active.rim.tilt(dx / dp(150), dy / dp(150));
                     DeckMotion.Direction direction = motion.update(dx, dy);
-                    drawIncoming(dx, dy);
+                    if (direction == DeckMotion.Direction.RIGHT && previousOrigin() != null) drawIncoming(0f, 0f);
+                    else drawIncoming(dx, dy);
+                    drawUndo(dx, dy, direction);
                     showHint(direction, Math.max(Math.abs(dx), Math.abs(dy)) / dp(90));
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
@@ -1430,7 +1576,7 @@ public class MainActivity extends Activity {
                     if (direction == DeckMotion.Direction.UP) commit(true);
                     else if (direction == DeckMotion.Direction.DOWN) commit(false);
                     else if (direction == DeckMotion.Direction.LEFT) commitLater();
-                    else if (direction == DeckMotion.Direction.RIGHT && index > 0) undoLast();
+                    else if (direction == DeckMotion.Direction.RIGHT && index > 0) undoLast(true);
                     else {
                         settle(active);
                         if (Math.hypot(dx, dy) < dp(9) && imageError != null && image != null
@@ -1443,6 +1589,55 @@ public class MainActivity extends Activity {
                     return true;
             }
         });
+    }
+
+    private DeckMotion.Direction previousOrigin() {
+        if (index <= 0 || index > queue.size()) return null;
+        return pileOrigins.get(queue.get(index - 1).key);
+    }
+
+    private void removeUndoPreview() {
+        if (undoPreview != null) {
+            undoPreview.animate().cancel();
+            cardHost.removeView(undoPreview);
+        }
+        undoPreview = null;
+        undoImage = null;
+        undoPull = 0f;
+    }
+
+    private void prepareUndoPreview() {
+        removeUndoPreview();
+        DeckMotion.Direction origin = previousOrigin();
+        if (origin == null || card == null) return;
+        Item previous = queue.get(index - 1);
+        undoPreview = createCard(previous, true);
+        undoImage = (ImageView) undoPreview.getChildAt(0);
+        // Below the current visual card, and above the hidden forward candidate.
+        cardHost.addView(undoPreview, Math.max(0, cardHost.indexOfChild(card)),
+                new FrameLayout.LayoutParams(-1, -1));
+        poseUndo(origin, 0f);
+        if (previous.key.equals(recentUndoKey) && recentUndoBitmap != null) {
+            undoImage.setTag(previous.key);
+            bind(recentUndoBitmap, undoImage);
+        } else loadBitmap(previous, undoImage);
+        recentUndoBitmap = null;
+        recentUndoKey = null;
+    }
+
+    private void poseUndo(DeckMotion.Direction origin, float pull) {
+        if (undoPreview == null) return;
+        float h = Math.max(dp(140), cardHost.getHeight());
+        undoPreview.setTranslationX(DeckMotion.entryX(origin, deckWidth()) * (1f - pull));
+        undoPreview.setTranslationY(DeckMotion.entryY(origin, h) * (1f - pull));
+        undoPreview.setAlpha(undoImage != null && undoImage.getDrawable() != null ? pull : 0f);
+    }
+
+    private void drawUndo(float dx, float dy, DeckMotion.Direction direction) {
+        DeckMotion.Direction origin = previousOrigin();
+        if (origin == null || undoPreview == null) return;
+        undoPull = direction == DeckMotion.Direction.RIGHT ? DeckMotion.undoPull(dx, dy, deckWidth(), dp(10)) : 0f;
+        poseUndo(origin, undoPull);
     }
 
     private void drawIncoming(float dx, float dy) {
@@ -1466,6 +1661,13 @@ public class MainActivity extends Activity {
         view.animate().translationX(0).translationY(0).rotation(0).alpha(1f)
                 .setDuration(225L).setInterpolator(DeckMotion::softSettle)
                 .withEndAction(() -> { if (card == view && !dragging) setFrostAtRest(true); }).start();
+        DeckMotion.Direction origin = previousOrigin();
+        if (undoPreview != null && origin != null) {
+            undoPull = 0;
+            undoPreview.animate().translationX(DeckMotion.entryX(origin, deckWidth()))
+                    .translationY(DeckMotion.entryY(origin, Math.max(dp(140), cardHost.getHeight())))
+                    .alpha(0f).setDuration(170L).start();
+        }
         if (nextCard != null) {
             nextCard.animate().translationX(deckWidth() * .76f).alpha(0f).setDuration(170L)
                     .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
@@ -1474,14 +1676,16 @@ public class MainActivity extends Activity {
 
     private void showHint(DeckMotion.Direction direction, float amount) {
         hideHints();
-        View target;
+        if (hintStyle == 2) return;
+        LinearLayout target;
         switch (direction) {
             case UP: target = trashHint; break;
             case DOWN: target = keepHint; break;
             case LEFT: target = laterHint; break;
-            case RIGHT: if (index == 0) return; target = backHint; break;
+            case RIGHT: if (previousOrigin() == null) return; target = backHint; break;
             default: return;
         }
+        target.getChildAt(1).setVisibility(hintStyle == 1 ? View.GONE : View.VISIBLE);
         target.setAlpha(Math.min(1f, amount));
     }
 
@@ -1513,6 +1717,7 @@ public class MainActivity extends Activity {
         outgoing = old;
         float x = old.getTranslationX(), y = old.getTranslationY();
         if (direction == DeckMotion.Direction.LEFT) x = -width * 1.12f;
+        if (direction == DeckMotion.Direction.RIGHT) x = width * 1.12f;
         if (direction == DeckMotion.Direction.UP) y = -height * 1.12f;
         if (direction == DeckMotion.Direction.DOWN) y = height * 1.12f;
         old.animate().translationX(x).translationY(y).alpha(0f).setDuration(175L)
@@ -1545,18 +1750,21 @@ public class MainActivity extends Activity {
             return;
         }
         Item item = queue.get(index);
+        if (focusedLater != null) focusedLater.touched.add(item.key);
         priorDecisions.put(item.key, reviewState.get(item.key));
         pileOrigins.put(item.key, direction);
-        kept.remove(item);
+        if (kept.contains(item)) priorKept.add(item.key); else priorKept.remove(item.key);
+        setKept(item, direction == DeckMotion.Direction.DOWN);
         if (direction == DeckMotion.Direction.UP) setDecision(item, ReviewState.Decision.MARKED);
         else if (direction == DeckMotion.Direction.LEFT) setDecision(item, ReviewState.Decision.LATER);
-        else {
-            setDecision(item, null);
-            kept.add(item);
-            hideKept(item.key);
+        else setDecision(item, null);
+        if (image != null && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable) {
+            recentUndoBitmap = ((android.graphics.drawable.BitmapDrawable) image.getDrawable()).getBitmap();
+            recentUndoKey = item.key;
         }
         dragging = false;
         pointerId = -1;
+        removeUndoPreview();
         animateDiscard(card, direction);
         card = null;
         image = null;
@@ -1565,19 +1773,42 @@ public class MainActivity extends Activity {
         showNext();
     }
 
-    private void undoLast() {
+    private void undoLast() { undoLast(false); }
+
+    private void undoLast(boolean interactive) {
         if (deckBlocked() || index == 0) return;
-        Item item = queue.get(--index);
-        if (kept.remove(item) && keptHidden.remove(item.key)) {
-            prefs.edit().putStringSet("kept_hidden", new java.util.HashSet<>(keptHidden)).apply();
+        DeckMotion.Direction origin = previousOrigin();
+        if (origin == null) {
+            settle(card);
+            Toast.makeText(this, "上一张已在其他牌堆处理，不能覆盖它的新决定", Toast.LENGTH_SHORT).show();
+            return;
         }
-        DeckMotion.Direction origin = pileOrigins.remove(item.key);
+        Item item = queue.get(--index);
+        setKept(item, priorKept.remove(item.key));
+        pileOrigins.remove(item.key);
         ReviewState.Decision prior = priorDecisions.remove(item.key);
         setDecision(item, prior);
-        // During replay the restored card is in the center, not still on the left pile.
         if (inLater && prior == ReviewState.Decision.LATER) later.remove(item);
-        resetDeck();
-        entrySide = origin == null ? DeckMotion.Direction.NONE : origin;
+
+        boolean carry = interactive && undoPreview != null && undoImage != null
+                && undoImage.getDrawable() != null && item.key.equals(undoPreview.getTag());
+        if (carry) {
+            if (nextCard != null) {
+                nextCard.animate().cancel();
+                cardHost.removeView(nextCard);
+            }
+            if (card != null) animateDiscard(card, DeckMotion.Direction.RIGHT);
+            nextCard = undoPreview;
+            nextImage = undoImage;
+            undoPreview = null;
+            undoImage = null;
+            undoPull = 0f;
+            card = null;
+            image = null;
+        } else {
+            resetDeck();
+            entrySide = origin;
+        }
         showNext();
     }
 
@@ -1590,6 +1821,7 @@ public class MainActivity extends Activity {
         // The pile was physically moved to the right. Pending decisions remain persisted for recovery.
         later.clear();
         priorDecisions.clear();
+        priorKept.clear();
         pileOrigins.clear();
         index = 0;
         inLater = true;
@@ -1622,7 +1854,8 @@ public class MainActivity extends Activity {
         if (!marked.isEmpty()) box.addView(makeAction("检查待清理照片", "#FFACB4", this::openReview));
         if (!later.isEmpty()) box.addView(makeAction("从堆底再看 " + later.size() + " 张", "#FFD68F", this::replayLater));
         if (accessMode == 1) box.addView(makeAction("选择更多照片", "#A3E6CE", this::askPermission));
-        if (inLater) box.addView(makeAction("返回筛选范围", "#BFD2FF", this::applyFilter));
+        if (focusedLater != null) box.addView(makeAction("回到总览与原进度", "#BFD2FF", () -> finishFocusedLater(true)));
+        else if (inLater) box.addView(makeAction("返回筛选范围", "#BFD2FF", this::applyFilter));
         else box.addView(makeAction("换个筛选范围", "#BFD2FF", this::openFilter));
         FrameLayout.LayoutParams done = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
         done.setMargins(dp(24), 0, dp(24), 0);
@@ -1633,8 +1866,13 @@ public class MainActivity extends Activity {
         if (loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || photoAccess() == 0) return;
         new ReviewDialog(this, this::loadReviewPreview, this::formatMeta).show(marked, item -> {
             setDecision(item, null);
+            priorDecisions.remove(item.key);
+            priorKept.remove(item.key);
+            pileOrigins.remove(item.key);
+            prepareUndoPreview();
             updateSessionUi();
             if (index >= queue.size()) showDone();
+            refreshOverview();
         }, this::requestTrash);
     }
 
@@ -1717,7 +1955,31 @@ public class MainActivity extends Activity {
         saveReview();
         cache.evictAll();
         Toast.makeText(this, "系统已确认移入回收站", Toast.LENGTH_SHORT).show();
-        loadImages();
+        if (pool.isEmpty() || loadingLibrary || submitted.isEmpty()) {
+            loadImages();
+        } else {
+            java.util.Set<String> removed = new java.util.HashSet<>(submitted);
+            List<String> old = DeckCheckpoint.keys(queue, item -> item.key);
+            java.util.Map<String, Item> live = new java.util.HashMap<>();
+            pool.removeIf(item -> removed.contains(item.key));
+            marked.removeIf(item -> removed.contains(item.key));
+            kept.removeIf(item -> removed.contains(item.key));
+            later.removeIf(item -> removed.contains(item.key));
+            for (Item photo : pool) live.put(photo.key, photo);
+            DeckCheckpoint.Restored<Item> returned = DeckCheckpoint.restore(old, index, live);
+            resetDeck();
+            queue.clear();
+            queue.addAll(returned.cards);
+            index = returned.index;
+            for (String key : removed) {
+                pileOrigins.remove(key);
+                priorDecisions.remove(key);
+                priorKept.remove(key);
+                if (focusedLater != null) focusedLater.touched.add(key);
+            }
+            showNext();
+            refreshOverview();
+        }
     }
 
     private boolean canOpenOverview() {
@@ -1732,6 +1994,7 @@ public class MainActivity extends Activity {
         overviewLayer = new FrameLayout(this);
         overviewLayer.setClickable(true);
         overview = new BoardView(this, false, this::closeOverview);
+        overview.setStackAction(this::openStack);
         overviewLayer.addView(overview, new FrameLayout.LayoutParams(-1, -1));
 
         TextView header = label("照片总览", 16, "#F2FFFF");
@@ -1743,7 +2006,7 @@ public class MainActivity extends Activity {
         top.topMargin = dp(38);
         overviewLayer.addView(header, top);
 
-        TextView footer = makeAction("拖动面板 · 双击空白返回划卡", "#DCFBF8", this::closeOverview);
+        TextView footer = makeAction("点牌堆进入 · 双击空白回到划卡", "#DCFBF8", this::closeOverview);
         footer.setBackground(glass(23, true));
         FrameLayout.LayoutParams foot = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         foot.bottomMargin = dp(28);
@@ -1762,12 +2025,87 @@ public class MainActivity extends Activity {
         overview.reveal();
     }
 
+    private List<Item> incomingCards() {
+        return queue.subList(Math.min(index + 1, queue.size()), queue.size());
+    }
+
+    private void openStack(int slot) {
+        if (overview == null || deckBlocked()) return;
+        switch (slot) {
+            case BoardGeometry.TRASH:
+                openReview();
+                break;
+            case BoardGeometry.KEEP:
+                StackBrowser.show(this, "复核已保留", kept, this::unkeepFromBoard,
+                        this::loadReviewPreview, this::formatMeta);
+                break;
+            case BoardGeometry.INCOMING:
+                StackBrowser.show(this, "待递入照片", incomingCards(), null,
+                        this::loadReviewPreview, this::formatMeta);
+                break;
+            case BoardGeometry.LATER:
+                if (later.isEmpty()) {
+                    StackBrowser.show(this, "稍后处理", later, null, this::loadReviewPreview, this::formatMeta);
+                } else if (inLater) {
+                    Toast.makeText(this, "先完成当前的稍后一轮", Toast.LENGTH_SHORT).show();
+                } else {
+                    focusedLater = new FocusedLater();
+                    closeOverview();
+                    replayLater();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void unkeepFromBoard(Item item) {
+        setKept(item, false);
+        pileOrigins.remove(item.key);
+        priorDecisions.remove(item.key);
+        priorKept.remove(item.key);
+        if (focusedLater != null) focusedLater.touched.add(item.key);
+        prepareUndoPreview();
+        updateSessionUi();
+        refreshOverview();
+    }
+
+    private void finishFocusedLater(boolean board) {
+        FocusedLater previous = focusedLater;
+        if (previous == null) return;
+        focusedLater = null;
+        java.util.Map<String, Item> live = new java.util.HashMap<>();
+        for (Item photo : pool) live.put(photo.key, photo);
+        DeckCheckpoint.Restored<Item> restore = DeckCheckpoint.restore(previous.keys, previous.progress, live);
+        resetDeck();
+        queue.clear();
+        queue.addAll(restore.cards);
+        index = restore.index;
+        inLater = false;
+        priorDecisions.clear();
+        priorKept.clear();
+        pileOrigins.clear();
+        priorDecisions.putAll(previous.decisions);
+        priorKept.addAll(previous.retained);
+        pileOrigins.putAll(previous.origins);
+        for (String key : previous.touched) {
+            priorDecisions.remove(key);
+            priorKept.remove(key);
+            pileOrigins.remove(key);
+        }
+        later.clear();
+        for (Item photo : pool) if (reviewState.get(photo.key) == ReviewState.Decision.LATER) later.add(photo);
+        setScope(previous.label);
+        showNext();
+        if (board) openOverview();
+    }
+
     private void refreshOverview() {
         if (overview == null) return;
         int epoch = ++overviewGeneration;
         List<Item> centered = index < queue.size() ? queue.subList(index, index + 1)
                 : java.util.Collections.emptyList();
-        List<Item> incoming = queue.subList(Math.min(index + 1, queue.size()), queue.size());
+        List<Item> incoming = incomingCards();
         fillStack(BoardGeometry.CENTER, centered, false, epoch);
         fillStack(BoardGeometry.TRASH, marked, true, epoch);
         fillStack(BoardGeometry.KEEP, kept, true, epoch);
@@ -1826,6 +2164,8 @@ public class MainActivity extends Activity {
             tutorial.back();
         } else if (overview != null) {
             closeOverview();
+        } else if (focusedLater != null) {
+            finishFocusedLater(true);
         } else {
             super.onBackPressed();
         }
