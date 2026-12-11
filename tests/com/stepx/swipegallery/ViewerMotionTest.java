@@ -37,6 +37,12 @@ public final class ViewerMotionTest {
         eq(4100f, ViewerMotion.clamp(4200, 0, 4100));
         eq(1, ViewerMotion.tileSample(800, 1080));
         eq(4, ViewerMotion.tileSample(6000, 1080));
+        eq(true, ViewerMotion.hitFitCenter(200, 400, 400, 800, 1920, 1080));
+        eq(false, ViewerMotion.hitFitCenter(200, 250, 400, 800, 1920, 1080));
+        eq(false, ViewerMotion.hitFitCenter(3, 400, 400, 800, 100, 2000));
+        eq(true, ViewerMotion.hitFitCenter(200, 1, 400, 800, 100, 2000));
+        eq(false, ViewerMotion.hitFitCenter(400, 400, 400, 800, 400, 800));
+        eq(false, ViewerMotion.hitFitCenter(1, 1, 400, 800, 0, 0));
         System.out.println("ViewerMotion: " + checks + " checks passed");
     }
 }

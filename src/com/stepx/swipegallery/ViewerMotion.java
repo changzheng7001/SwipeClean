@@ -50,6 +50,15 @@ final class ViewerMotion {
         return 1f + t * t * (1.62f * t + .62f);
     }
 
+    /** The image is centered within its viewport; letterboxing is not part of the photo. */
+    static boolean hitFitCenter(float x, float y, int width, int height, int imageWidth, int imageHeight) {
+        if (width <= 0 || height <= 0 || imageWidth <= 0 || imageHeight <= 0) return false;
+        float scale = Math.min(width / (float) imageWidth, height / (float) imageHeight);
+        float w = imageWidth * scale, h = imageHeight * scale;
+        float left = (width - w) / 2f, top = (height - h) / 2f;
+        return x >= left && x < left + w && y >= top && y < top + h;
+    }
+
     static boolean isLongPhoto(int imageWidth, int imageHeight, int viewWidth, int viewHeight) {
         return imageWidth > 0 && imageHeight > 0 && viewWidth > 0 && viewHeight > 0
                 && imageHeight >= imageWidth * 2.15f

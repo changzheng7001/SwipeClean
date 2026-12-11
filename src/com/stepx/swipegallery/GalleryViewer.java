@@ -400,7 +400,9 @@ final class GalleryViewer extends FrameLayout {
                 if (!busy) glide(0f, 0f, 1f, 0f, 200, null);
             } else if (up && !multi && !moved && Math.max(Math.abs(dx), Math.abs(dy)) <= slop) {
                 shiftX = shiftY = markPull = 0f;
-                touch.performClick();
+                if (fullScreen || (photoHit(downX, downY) && photoHit(ev.getX(), ev.getY()))) {
+                    touch.performClick();
+                }
             } else {
                 glide(0f, 0f, 1f, 0f, 240, () -> {
                     if (fullScreen && pinchReveal) listener.fullScreenChanged(true);
@@ -412,6 +414,22 @@ final class GalleryViewer extends FrameLayout {
             }
         }
         return true;
+    }
+
+    private boolean photoHit(float x, float y) {
+        ImageView photo = current.image;
+        Drawable d = photo.getDrawable();
+        if (d == null || shown == null) return false;
+        // The touch overlay covers the view, but the FIT_CENTER photo does not.
+        // Presses are checked with the deck settled, with no scale or rotation applied.
+        float left = stage.getLeft() + current.getLeft() + photo.getLeft() + photo.getPaddingLeft()
+                - touch.getLeft();
+        float top = stage.getTop() + current.getTop() + photo.getTop() + photo.getPaddingTop()
+                - touch.getTop();
+        return ViewerMotion.hitFitCenter(x - left, y - top,
+                photo.getWidth() - photo.getPaddingLeft() - photo.getPaddingRight(),
+                photo.getHeight() - photo.getPaddingTop() - photo.getPaddingBottom(),
+                d.getIntrinsicWidth(), d.getIntrinsicHeight());
     }
 
     private static boolean isHorizontal(ViewerMotion.Direction cue) {
