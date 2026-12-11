@@ -154,8 +154,8 @@ final class BoardView extends View {
         }
     }
 
-    void reveal() {
-        animateScale(1.44f, .95f, 265L);
+    void reveal(float from, long millis) {
+        animateScale(from, .95f, millis);
     }
 
     private void animateScale(float from, float to, long millis) {

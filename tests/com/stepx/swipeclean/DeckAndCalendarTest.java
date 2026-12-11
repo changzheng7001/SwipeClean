@@ -120,6 +120,21 @@ final class DeckAndCalendarTest {
         check(keep.length == undo.length && keep.length < SwipePulse.RATE / 10, "brief effects under 100ms");
         check(keep[0] == 0 && Math.abs(keep[keep.length - 1]) < 5, "wave starts and ends without an abrupt jump");
         check(!Arrays.equals(keep, undo), "keep and undo have distinct sounds");
+        check(BoardGeometry.pinchScale(200, 190) < 1.0, "visual scale moves before threshold");
+        check(!BoardGeometry.isInwardPinch(200, 190, 18), "subthreshold pinch doesn't open board");
+        check(BoardGeometry.pinchScale(200, 220) == 1.0, "outward zoom returns preview to rest");
+        check(BoardGeometry.pinchScale(200, 0) == .72, "preview scale stays bounded");
+        GuideProgress guide = new GuideProgress();
+        check(!guide.observe(GuideProgress.KEEP) && guide.index() == 0, "a wrong real action cannot advance");
+        check(guide.observe(GuideProgress.CLEAN) && guide.index() == 1, "real mark advances");
+        check(!guide.observe(GuideProgress.OVERVIEW), "overview can't skip undo and sort practice");
+        check(guide.observe(GuideProgress.UNDO) && guide.observe(GuideProgress.KEEP)
+                && guide.observe(GuideProgress.LATER), "real deck actions advance in succession");
+        check(guide.observe(GuideProgress.OVERVIEW) && !guide.complete(), "return from board still required");
+        check(guide.observe(GuideProgress.BACK) && guide.complete(), "board return completes guide");
+        check(!guide.observe(GuideProgress.BACK), "completion idempotent");
+        check(ChromeLayout.label(ChromeLayout.TRASH_STAT).equals("清理")
+                && ChromeLayout.label(ChromeLayout.KEEP_STAT).equals("保留"), "consistent visible stat names");
         System.out.println("Deck/Calendar: " + checked + " checks passed.");
     }
 

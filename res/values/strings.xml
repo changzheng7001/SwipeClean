@@ -8,4 +8,5 @@
     <item type="id" name="open_keep_stack" />
     <item type="id" name="open_later_stack" />
     <item type="id" name="open_incoming_stack" />
+    <item type="id" name="chrome_drag_key" />
 </resources>

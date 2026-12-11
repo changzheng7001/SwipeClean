@@ -23,6 +23,11 @@ final class BoardGeometry {
         return -1;
     }
 
+    static double pinchScale(float initial, float current) {
+        if (initial <= 0) return 1;
+        return Math.max(.72, Math.min(1.0, current / initial));
+    }
+
     static boolean isInwardPinch(float startingSpan, float span, float minimumTravel) {
         return startingSpan > 0f && startingSpan - span >= minimumTravel && span < startingSpan * .86f;
     }

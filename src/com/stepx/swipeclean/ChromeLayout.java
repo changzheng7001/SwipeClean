@@ -62,9 +62,9 @@ final class ChromeLayout {
             case SETTINGS: return "设置";
             case BOARD: return "总览";
             case REVIEW: return "复核";
-            case TRASH_STAT: return "待清理统计";
-            case KEEP_STAT: return "已保留统计";
-            case LATER_STAT: return "稍后统计";
+            case TRASH_STAT: return "清理";
+            case KEEP_STAT: return "保留";
+            case LATER_STAT: return "稍后";
             default: return key;
         }
     }

@@ -91,7 +91,11 @@ public class MainActivity extends Activity {
     private String scopeText = "全部图片";
     private boolean insetDeck;
     private int hintStyle;
-    private ChromeLayout chromeLayout;
+    private ChromeLayout chromeLayout, editOriginal;
+    private LayoutTray layoutTray;
+    private Float livePinch;
+    private boolean overviewTransition;
+    private static final long OVERVIEW_MS = 370L;
     private LinearLayout topTools, bottomTools, bottomChrome;
     private int safeTop, safeBottom, safeLeft, safeRight;
     private PhotoGlass headerFrost, footerFrost;
@@ -132,6 +136,7 @@ public class MainActivity extends Activity {
     private FrameLayout overviewLayer;
     private int overviewGeneration;
     private Tutorial tutorial;
+    private boolean guidePending;
     private DeckMotion motion;
     private boolean dragging;
     private float downY, downX, dragStartX, dragStartY;
@@ -165,11 +170,8 @@ public class MainActivity extends Activity {
             if (pending != null) pendingTrash = pending;
         }
         buildUi();
-        if (b == null && !prefs.getBoolean("tutorial_v3_done", false)) {
-            getWindow().getDecorView().post(() -> {
-                if (!isFinishing() && !isDestroyed()) openTutorial();
-            });
-        }
+        guidePending = b == null && !prefs.getBoolean("tutorial_live_done", false);
+
     }
 
     @Override
@@ -180,6 +182,7 @@ public class MainActivity extends Activity {
             accessMode = mode;
             if (mode != 0) loadImages();
             else {
+                if (tutorial != null) tutorial.finish();
                 closeOverview();
                 focusedLater = null;
                 loadGeneration++;
@@ -214,7 +217,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
-        boardHost = new BoardHost(this, this::canOpenOverview, this::openOverview);
+        boardHost = new BoardHost(this, this::canOpenOverview, this::openOverview, this::showPinchScale);
         scene = new FrameLayout(this);
         FrameLayout root = scene;
         boardHost.addView(scene, new FrameLayout.LayoutParams(-1, -1));
@@ -261,6 +264,7 @@ public class MainActivity extends Activity {
 
         topTools = new LinearLayout(this);
         topTools.setOrientation(LinearLayout.VERTICAL);
+        linkDropTarget(topTools, ChromeLayout.TOP);
         headerFrost = glassChrome(topTools);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         root.addView(topTools, tlp);
@@ -269,6 +273,7 @@ public class MainActivity extends Activity {
         bottomChrome.setOrientation(LinearLayout.VERTICAL);
         bottomTools = new LinearLayout(this);
         bottomTools.setOrientation(LinearLayout.VERTICAL);
+        linkDropTarget(bottomTools, ChromeLayout.BOTTOM);
         footerFrost = glassChrome(bottomTools);
         LinearLayout.LayoutParams low = new LinearLayout.LayoutParams(-1, -2);
         low.bottomMargin = dp(6);
@@ -330,7 +335,8 @@ public class MainActivity extends Activity {
     private void renderTools(LinearLayout shelf, int zone) {
         shelf.removeAllViews();
         List<String> order = chromeLayout.row(zone);
-        shelf.setVisibility(order.isEmpty() ? View.GONE : View.VISIBLE);
+        shelf.setVisibility(order.isEmpty() && editOriginal == null ? View.GONE : View.VISIBLE);
+        shelf.setMinimumHeight(editOriginal != null ? dp(48) : 0);
         int rows = (order.size() + 4) / 5;
         for (int group = 0; group < rows; group++) {
             int from = group * order.size() / rows;
@@ -356,22 +362,26 @@ public class MainActivity extends Activity {
                         tintText(counter);
                         counter.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 24));
                         counter.setFocusable(true);
-                        counter.setOnClickListener(v -> openFilter());
+                        counter.setOnClickListener(v -> { if (editOriginal == null) openFilter(); });
                         locationControl = counter;
                         button = counter;
                         break;
                     case ChromeLayout.TRASH_STAT:
-                        statsReview = stat(R.drawable.ic_trash, "待清理", "#FFFFFF", this::openReview);
+                        statsReview = stat(R.drawable.ic_trash, "清理", "#FFFFFF", () -> commit(true));
                         button = statsReview; tall = true; break;
                     case ChromeLayout.KEEP_STAT:
-                        statsKeep = stat(R.drawable.ic_keep, "已保留", "#FFFFFF", () -> commit(false));
+                        statsKeep = stat(R.drawable.ic_keep, "保留", "#FFFFFF", () -> commit(false));
                         button = statsKeep; tall = true; break;
                     case ChromeLayout.LATER_STAT:
                         statsLater = stat(R.drawable.ic_later, "稍后", "#FFFFFF", this::commitLater);
                         button = statsLater; tall = true; break;
                     default: button = iconControl(R.drawable.ic_settings, "设置与总览", this::openSettings);
                 }
-                button.setOnLongClickListener(v -> { openLayoutEditor(); return true; });
+                button.setTag(R.id.chrome_drag_key, key);
+                button.setOnLongClickListener(v -> {
+                    beginLiveEdit();
+                    return startToolDrag(v, key);
+                });
                 row.addView(button, new LinearLayout.LayoutParams(0, -1, key.equals(ChromeLayout.FILTER) ? 1.35f : 1f));
             }
             shelf.addView(row, new LinearLayout.LayoutParams(-1, dp(tall ? 58 : 48)));
@@ -380,14 +390,126 @@ public class MainActivity extends Activity {
 
     private void openLayoutEditor() {
         if (settingsDialog != null) settingsDialog.dismiss();
-        ChromeEditor.show(this, chromeLayout, layout -> {
-            chromeLayout = layout;
-            prefs.edit().putString("tools_layout", layout.save()).apply();
+        beginLiveEdit();
+    }
+
+    private void beginLiveEdit() {
+        if (editOriginal != null) return;
+        editOriginal = new ChromeLayout(chromeLayout.save());
+        for (LinearLayout shelf : new LinearLayout[]{topTools, bottomTools}) {
+            shelf.setVisibility(View.VISIBLE);
+            shelf.setMinimumHeight(dp(48));
+        }
+        layoutTray = new LayoutTray(this, this::startToolDrag,
+                key -> moveTool(key, ChromeLayout.BOTTOM, null),
+                () -> {
+                    chromeLayout = new ChromeLayout(null);
+                    renderToolbars();
+                    syncLayoutTray();
+                }, () -> finishEdit(false), () -> finishEdit(true));
+        FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-1, -2,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        dock.setMargins(dp(14), 0, dp(14), dp(135) + safeBottom);
+        boardHost.addView(layoutTray, dock);
+        layoutTray.setOnDragListener((v, event) -> {
+            String key = dragKey(event);
+            if (key == null || key.equals(ChromeLayout.SETTINGS)) return false;
+            if (event.getAction() == android.view.DragEvent.ACTION_DROP) moveTool(key, ChromeLayout.HIDDEN, null);
+            return true;
+        });
+        syncLayoutTray();
+        boardHost.post(this::positionLayoutTray);
+    }
+
+    private void finishEdit(boolean save) {
+        if (editOriginal == null) return;
+        if (save) prefs.edit().putString("tools_layout", chromeLayout.save()).apply();
+        else chromeLayout = editOriginal;
+        editOriginal = null;
+        boardHost.removeView(layoutTray);
+        layoutTray = null;
+        renderToolbars();
+    }
+
+    private void syncLayoutTray() {
+        if (layoutTray != null) layoutTray.render(chromeLayout.row(ChromeLayout.HIDDEN));
+    }
+
+    private static final class ToolToken {
+        final String key;
+        ToolToken(String key) { this.key = key; }
+    }
+
+    private boolean startToolDrag(View source, String key) {
+        return source.startDragAndDrop(android.content.ClipData.newPlainText("SwipeClean", key),
+                new View.DragShadowBuilder(source), new ToolToken(key), 0);
+    }
+
+    private String dragKey(android.view.DragEvent event) {
+        Object token = event.getLocalState();
+        return editOriginal != null && token instanceof ToolToken ? ((ToolToken) token).key : null;
+    }
+
+    private void moveTool(String key, int zone, String before) {
+        if (editOriginal == null) return;
+        chromeLayout.move(key, zone, before);
+        // Do not replace the drag's original Views until the drop event has returned.
+        scene.post(() -> {
+            if (editOriginal == null) return;
             renderToolbars();
+            syncLayoutTray();
         });
     }
 
+    private void linkDropTarget(LinearLayout shelf, int zone) {
+        shelf.setOnDragListener((v, event) -> {
+            String key = dragKey(event);
+            if (key == null) return false;
+            switch (event.getAction()) {
+                case android.view.DragEvent.ACTION_DRAG_ENTERED: shelf.setAlpha(.78f); return true;
+                case android.view.DragEvent.ACTION_DRAG_EXITED:
+                case android.view.DragEvent.ACTION_DRAG_ENDED: shelf.setAlpha(1f); return true;
+                case android.view.DragEvent.ACTION_DROP:
+                    shelf.setAlpha(1f);
+                    String before = null;
+                    for (int r = 0; r < shelf.getChildCount(); r++) {
+                        if (!(shelf.getChildAt(r) instanceof LinearLayout)) continue;
+                        LinearLayout row = (LinearLayout) shelf.getChildAt(r);
+                        boolean last = r == shelf.getChildCount() - 1;
+                        if (event.getY() >= row.getBottom() && !last) continue;
+                        for (int i = 0; i < row.getChildCount(); i++) {
+                            View other = row.getChildAt(i);
+                            String id = (String) other.getTag(R.id.chrome_drag_key);
+                            if (id != null && !id.equals(key)
+                                    && event.getX() - row.getLeft() < (other.getLeft() + other.getRight()) / 2f) {
+                                before = id;
+                                break;
+                            }
+                        }
+                        if (before == null && !last) {
+                            LinearLayout next = (LinearLayout) shelf.getChildAt(r + 1);
+                            if (next.getChildCount() != 0) before = (String) next.getChildAt(0).getTag(R.id.chrome_drag_key);
+                        }
+                        break;
+                    }
+                    moveTool(key, zone, before);
+                    return true;
+                default: return true;
+            }
+        });
+    }
+
+    private void positionLayoutTray() {
+        if (layoutTray == null || bottomChrome == null) return;
+        FrameLayout.LayoutParams dock = (FrameLayout.LayoutParams) layoutTray.getLayoutParams();
+        int desired = safeBottom + bottomChrome.getHeight() + dp(17);
+        if (dock.bottomMargin == desired) return;
+        dock.bottomMargin = desired;
+        layoutTray.setLayoutParams(dock);
+    }
+
     private void updateDeckBounds() {
+        positionLayoutTray();
         if (scene == null || cardHost == null || topTools == null || bottomChrome == null) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) cardHost.getLayoutParams();
         int left = insetDeck ? safeLeft + dp(12) : 0;
@@ -455,7 +577,7 @@ public class MainActivity extends Activity {
         view.setContentDescription(description);
         view.setFocusable(true);
         view.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 22));
-        view.setOnClickListener(v -> tap.run());
+        view.setOnClickListener(v -> { if (editOriginal == null) tap.run(); });
         return view;
     }
 
@@ -473,7 +595,7 @@ public class MainActivity extends Activity {
         section.setGravity(Gravity.CENTER);
         section.setFocusable(true);
         section.setBackground(Glass.touch(getResources().getDisplayMetrics().density, 22));
-        section.setOnClickListener(v -> tap.run());
+        section.setOnClickListener(v -> { if (editOriginal == null) tap.run(); });
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER);
         ImageView symbol = new ImageView(this);
@@ -575,10 +697,10 @@ public class MainActivity extends Activity {
         renderCount(statsReview, marked.size());
         renderCount(statsKeep, kept.size());
         renderCount(statsLater, later.size());
-        String review = "复核待清理 " + marked.size() + " 张";
+        String review = "将当前照片标为清理，清理堆 " + marked.size() + " 张";
         if (trashedCount > 0) review += "，本次已移入回收站 " + trashedCount + " 张";
         if (statsReview != null) statsReview.setContentDescription(review);
-        if (statsKeep != null) statsKeep.setContentDescription("保留当前照片，已保留 " + kept.size() + " 张");
+        if (statsKeep != null) statsKeep.setContentDescription("保留当前照片，保留堆 " + kept.size() + " 张");
         if (statsLater != null) statsLater.setContentDescription("稍后整理当前照片，已有 " + later.size() + " 张");
     }
 
@@ -684,6 +806,10 @@ public class MainActivity extends Activity {
         albums.addView(makeAction("打开照片筛选", "#FFFFFF", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
             openFilter();
+        }));
+        albums.addView(makeAction("复核待清理", "#FFFFFF", () -> {
+            if (settingsDialog != null) settingsDialog.dismiss();
+            openReview();
         }));
         albums.addView(makeAction("打开四堆总览", "#C6F3EE", () -> {
             if (settingsDialog != null) settingsDialog.dismiss();
@@ -1451,6 +1577,11 @@ public class MainActivity extends Activity {
             card.setAlpha(awaitingEntry ? 0f : 1f);
         }
         addDeco(card, item);
+        if (guidePending && queue.size() - index >= 3) {
+            guidePending = false;
+            scene.post(() -> { if (!isFinishing() && !isDestroyed() && tutorial == null) openTutorial(); });
+        }
+
         if (!promote || (image.getDrawable() == null && !item.key.equals(image.getTag()))) {
             loadBitmap(item, image);
         } else if (image.getDrawable() == null && Boolean.TRUE.equals(image.getTag(R.id.decode_failed))) {
@@ -1848,7 +1979,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean deckBlocked() {
-        return loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || photoAccess() == 0;
+        return editOriginal != null || loadingLibrary || trashPreparing || !pendingTrash.isEmpty() || photoAccess() == 0;
     }
 
     private void changeCard(DeckMotion.Direction direction) {
@@ -1865,6 +1996,8 @@ public class MainActivity extends Activity {
         if (kept.contains(item)) priorKept.add(item.key); else priorKept.remove(item.key);
         setKept(item, direction == DeckMotion.Direction.DOWN);
         feedback.emit(cardHost, hapticsEnabled, soundsEnabled, direction);
+        guideEvent(direction == DeckMotion.Direction.UP ? GuideProgress.CLEAN
+                : direction == DeckMotion.Direction.DOWN ? GuideProgress.KEEP : GuideProgress.LATER);
         if (direction == DeckMotion.Direction.UP) setDecision(item, ReviewState.Decision.MARKED);
         else if (direction == DeckMotion.Direction.LEFT) setDecision(item, ReviewState.Decision.LATER);
         else setDecision(item, null);
@@ -1896,6 +2029,7 @@ public class MainActivity extends Activity {
         }
         Item item = queue.get(--index);
         feedback.emit(cardHost, hapticsEnabled, soundsEnabled, DeckMotion.Direction.RIGHT);
+        guideEvent(GuideProgress.UNDO);
         setKept(item, priorKept.remove(item.key));
         pileOrigins.remove(item.key);
         ReviewState.Decision prior = priorDecisions.remove(item.key);
@@ -2096,7 +2230,21 @@ public class MainActivity extends Activity {
     }
 
     private boolean canOpenOverview() {
-        return overview == null && tutorial == null && scene != null && !deckBlocked();
+        return overview == null && scene != null && !deckBlocked();
+    }
+
+    private void showPinchScale(double value) {
+        if (overview != null || scene == null) return;
+        scene.animate().withEndAction(null).cancel();
+        float ratio = (float) value;
+        if (ratio >= 1f) {
+            livePinch = null;
+            scene.animate().scaleX(1f).scaleY(1f).setDuration(145L).start();
+        } else {
+            livePinch = ratio;
+            scene.setScaleX(ratio);
+            scene.setScaleY(ratio);
+        }
     }
 
     private void openOverview() {
@@ -2131,11 +2279,31 @@ public class MainActivity extends Activity {
             footer.setLayoutParams(foot);
             return insets;
         });
-        scene.setVisibility(View.INVISIBLE);
-        boardHost.addView(overviewLayer, new FrameLayout.LayoutParams(-1, -1));
-        overviewLayer.requestApplyInsets();
+        FrameLayout incoming = overviewLayer;
+        boolean fromPinch = livePinch != null;
+        livePinch = null;
+        overviewTransition = true;
+        scene.animate().withEndAction(null).cancel();
+        incoming.setAlpha(0f);
+        incoming.setClickable(true);
+        boardHost.addView(incoming, new FrameLayout.LayoutParams(-1, -1));
+        if (tutorial != null) tutorial.bringToFront();
+        incoming.requestApplyInsets();
         refreshOverview();
-        overview.reveal();
+        BoardView board = overview;
+        incoming.postOnAnimation(() -> {
+            if (overviewLayer != incoming || overview != board) return;
+            board.reveal(fromPinch ? 1.60f : 1.37f, OVERVIEW_MS);
+            incoming.animate().alpha(1f).setDuration(OVERVIEW_MS).start();
+            scene.animate().scaleX(.64f).scaleY(.64f).alpha(0f).setDuration(OVERVIEW_MS)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.35f))
+                    .withEndAction(() -> {
+                        if (overviewLayer != incoming) return;
+                        scene.setVisibility(View.INVISIBLE);
+                        overviewTransition = false;
+                        guideEvent(GuideProgress.OVERVIEW);
+                    }).start();
+        });
     }
 
     private List<Item> incomingCards() {
@@ -2143,7 +2311,7 @@ public class MainActivity extends Activity {
     }
 
     private void openStack(int slot) {
-        if (overview == null || deckBlocked()) return;
+        if (overview == null || overviewTransition || deckBlocked()) return;
         switch (slot) {
             case BoardGeometry.TRASH:
                 openReview();
@@ -2219,7 +2387,14 @@ public class MainActivity extends Activity {
         List<Item> centered = index < queue.size() ? queue.subList(index, index + 1)
                 : java.util.Collections.emptyList();
         List<Item> incoming = incomingCards();
-        fillStack(BoardGeometry.CENTER, centered, false, epoch);
+        if (!centered.isEmpty() && image != null
+                && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable) {
+            overview.setStack(BoardGeometry.CENTER, 1);
+            overview.setThumbnail(BoardGeometry.CENTER, 0,
+                    ((android.graphics.drawable.BitmapDrawable) image.getDrawable()).getBitmap());
+        } else {
+            fillStack(BoardGeometry.CENTER, centered, false, epoch);
+        }
         fillStack(BoardGeometry.TRASH, marked, true, epoch);
         fillStack(BoardGeometry.KEEP, kept, true, epoch);
         fillStack(BoardGeometry.LATER, later, true, epoch);
@@ -2252,33 +2427,54 @@ public class MainActivity extends Activity {
     private void closeOverview() {
         if (overviewLayer == null) return;
         overviewGeneration++;
+        overviewTransition = false;
+        overviewLayer.animate().cancel();
         boardHost.removeView(overviewLayer);
         overviewLayer = null;
         overview = null;
-        if (tutorial == null) scene.setVisibility(View.VISIBLE);
+        scene.animate().withEndAction(null).cancel();
+        scene.setAlpha(1f);
+        scene.setScaleX(1f);
+        scene.setScaleY(1f);
+        scene.setVisibility(View.VISIBLE);
+        guideEvent(GuideProgress.BACK);
     }
 
     private void openTutorial() {
         if (tutorial != null) return;
-        closeOverview();
-        scene.setVisibility(View.INVISIBLE);
+        if (editOriginal != null) finishEdit(false);
+        if (overview != null) closeOverview();
+        if (photoAccess() == 0) {
+            askPermission();
+            return;
+        }
+        if (queue.size() - index < 3) {
+            Toast.makeText(this, "至少准备三张待整理照片，再打开实操教程。", Toast.LENGTH_LONG).show();
+            return;
+        }
         tutorial = new Tutorial(this, () -> {
-            prefs.edit().putBoolean("tutorial_v3_done", true).apply();
+            prefs.edit().putBoolean("tutorial_live_done", true).apply();
             if (tutorial != null) boardHost.removeView(tutorial);
             tutorial = null;
-            scene.setVisibility(View.VISIBLE);
         });
-        boardHost.addView(tutorial, new FrameLayout.LayoutParams(-1, -1));
-        tutorial.requestApplyInsets();
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        position.setMargins(dp(18), safeTop + dp(68), dp(18), 0);
+        boardHost.addView(tutorial, position);
+    }
+
+    private void guideEvent(String event) {
+        if (tutorial != null) tutorial.observed(event);
     }
 
     @Override public void onBackPressed() {
-        if (tutorial != null) {
-            tutorial.back();
+        if (editOriginal != null) {
+            finishEdit(false);
         } else if (overview != null) {
             closeOverview();
         } else if (focusedLater != null) {
             finishFocusedLater(true);
+        } else if (tutorial != null) {
+            tutorial.finish();
         } else {
             super.onBackPressed();
         }
