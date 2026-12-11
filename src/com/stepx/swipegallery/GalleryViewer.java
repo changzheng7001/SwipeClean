@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -41,6 +42,11 @@ final class GalleryViewer extends FrameLayout {
             A11Y_TRASH = 0x10010003, A11Y_OVERVIEW = 0x10010004,
             A11Y_VIEW_MODE = 0x10010005;
     private final ImageLoader loader;
+    private final AnimatedPhotoLoader animatedLoader;
+    private final ImageView animationImage;
+    private AnimatedImageDrawable animation;
+    private Card animationCard;
+    private boolean animationPlaying;
     private final Listener listener;
     private final FrameLayout stage;
     private Card before, current, after, rising;
@@ -91,6 +97,10 @@ final class GalleryViewer extends FrameLayout {
     GalleryViewer(Context ctx, ImageLoader loader, Listener listener) {
         super(ctx);
         this.loader = loader;
+        animatedLoader = new AnimatedPhotoLoader(ctx.getContentResolver(), this::showAnimation);
+        animationImage = new ImageView(ctx);
+        animationImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        animationImage.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         this.listener = listener;
         ViewConfiguration vc = ViewConfiguration.get(ctx);
         slop = vc.getScaledTouchSlop();
@@ -306,8 +316,12 @@ final class GalleryViewer extends FrameLayout {
 
     void bind() {
         MediaLibrary.Item item = listener.around(0);
-        if (shown == null || item == null || !shown.key.equals(item.key)) stopPlayback();
+        if (shown == null || item == null || !shown.key.equals(item.key)) {
+            stopPlayback();
+            detachAnimation();
+        }
         shown = item;
+        animatedLoader.show(item);
         if (item == null) return;
         MediaLibrary.Item previous = listener.around(-1), next = listener.around(1);
         hasBefore = previous != null;
@@ -322,7 +336,8 @@ final class GalleryViewer extends FrameLayout {
         loader.load(rising.image, candidate, raster, false);
         loader.load(before.image, previous, raster, false);
         date.setText(item.day.format(GalleryGrid.HEADER));
-        touch.setContentDescription(item.video ? "视频查看器" : fullScreen ? "全屏照片，点按返回卡片" : "照片，点按全屏");
+        touch.setContentDescription(item.video ? "视频查看器" : animation != null ? "动图，点按切换全屏"
+                : fullScreen ? "全屏照片，点按返回卡片" : "照片，点按全屏");
         tips.getChildAt(1).setVisibility(item.video ? VISIBLE : GONE);
         bindLongPhoto();
         paintTransform();
@@ -334,9 +349,68 @@ final class GalleryViewer extends FrameLayout {
     }
 
     private void bindLongPhoto() {
-        if (fullScreen && shown != null && !shown.video) longPhoto.show(shown.uri);
+        if (fullScreen && shown != null && !shown.video && animation == null) longPhoto.show(shown.uri);
         else longPhoto.clear();
     }
+
+    private void showAnimation(String key, AnimatedImageDrawable next) {
+        if (getVisibility() != VISIBLE || shown == null || !key.equals(shown.key)) return;
+        detachAnimation();
+        animation = next;
+        animationCard = current;
+        animationImage.setImageDrawable(next);
+        current.addView(animationImage, new LayoutParams(-1, -1));
+        current.image.setVisibility(INVISIBLE);
+        touch.setContentDescription("动图，点按切换全屏");
+        bindLongPhoto();
+        paintTransform();
+        syncAnimationPlayback();
+    }
+
+    private void detachAnimation() {
+        if (animation == null) return;
+        try { animation.stop(); } catch (RuntimeException ignored) {}
+        animationPlaying = false;
+        animation = null;
+        animationImage.setImageDrawable(null);
+        if (animationCard != null) {
+            animationCard.removeView(animationImage);
+            animationCard.image.setVisibility(VISIBLE);
+            animationCard = null;
+        }
+    }
+
+    private void syncAnimationPlayback() {
+        if (animation == null) return;
+        boolean play = isShown() && isAttachedToWindow() && getWindowVisibility() == VISIBLE
+                && hasWindowFocus() && touch.isEnabled() && !busy && velocity == null;
+        if (play == animationPlaying) return;
+        animationPlaying = play;
+        try {
+            if (play) animation.start();
+            else animation.stop();
+        } catch (RuntimeException | OutOfMemoryError unsupported) {
+            detachAnimation();
+            bindLongPhoto();
+            paintTransform();
+        }
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (animatedLoader == null) return; // FrameLayout construction can dispatch visibility.
+        if (changedView == this && visibility == GONE) {
+            animatedLoader.show(null);
+            detachAnimation();
+        } else syncAnimationPlayback();
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        syncAnimationPlayback();
+    }
+
+    boolean isFullscreen() { return fullScreen; }
 
     private void setFullScreen(boolean full) {
         if (fullScreen == full) return;
@@ -345,7 +419,8 @@ final class GalleryViewer extends FrameLayout {
         date.setVisibility(full ? GONE : VISIBLE);
         tips.setVisibility(full ? GONE : VISIBLE);
         for (Card c : new Card[]{ before, after, rising, current }) c.style();
-        touch.setContentDescription(full ? "全屏照片，点按返回卡片" : "照片，点按全屏");
+        touch.setContentDescription(animation != null ? "动图，点按切换全屏"
+                : full ? "全屏照片，点按返回卡片" : "照片，点按全屏");
         bindLongPhoto();
         listener.fullScreenChanged(full);
         paintTransform();
@@ -363,6 +438,7 @@ final class GalleryViewer extends FrameLayout {
     void setBlocked(boolean blocked) {
         touch.setEnabled(!blocked);
         if (blocked && velocity != null) cancelContact();
+        syncAnimationPlayback();
     }
 
     private void cancelContact() {
@@ -379,6 +455,7 @@ final class GalleryViewer extends FrameLayout {
         shiftX = shiftY = markPull = 0f;
         zoom = 1f;
         paintTransform();
+        syncAnimationPlayback();
     }
 
     private void scheduleTransform() {
@@ -429,6 +506,7 @@ final class GalleryViewer extends FrameLayout {
             longPhoto.stopPan();
             if (velocity != null) velocity.recycle();
             velocity = VelocityTracker.obtain();
+            syncAnimationPlayback();
             velocity.addMovement(ev);
             scale.onTouchEvent(ev);
             return true;
@@ -487,6 +565,7 @@ final class GalleryViewer extends FrameLayout {
             } else {
                 settleDeck();
             }
+            syncAnimationPlayback();
         }
         return true;
     }
@@ -531,7 +610,7 @@ final class GalleryViewer extends FrameLayout {
     }
 
     private boolean photoHit(float x, float y) {
-        ImageView photo = current.image;
+        ImageView photo = animationCard == current && animation != null ? animationImage : current.image;
         Drawable d = photo.getDrawable();
         if (d == null || shown == null) return false;
         // The touch overlay covers the view, but the FIT_CENTER photo does not.
@@ -598,7 +677,7 @@ final class GalleryViewer extends FrameLayout {
         paintActivePose();
         // Keep the preview underneath any pending strips; remove it from the long-image
         // viewport once detailed pixels arrive, except when linking a horizontal gesture.
-        boolean showLong = fullScreen && !horizontal && longPhoto.active();
+        boolean showLong = fullScreen && animation == null && !horizontal && longPhoto.active();
         visible(longPhoto, showLong);
         visible(current, !showLong || (!longPhoto.hasTiles() && !(current.image.getDrawable() instanceof BitmapDrawable)));
         stage.setScaleX(zoom);
@@ -632,6 +711,7 @@ final class GalleryViewer extends FrameLayout {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && velocity != null) cancelContact();
+        syncAnimationPlayback();
     }
 
     private boolean page(int step) { return page(step, 0f); }
@@ -726,6 +806,7 @@ final class GalleryViewer extends FrameLayout {
         if (motion != null) motion.cancel();
         float sx = shiftX, sy = shiftY, sz = zoom, sm = markPull;
         busy = true;
+        syncAnimationPlayback();
         flight = kind;
         motion = ValueAnimator.ofFloat(0f, 1f);
         motion.setInterpolator(ViewerMotion::softSettle);
@@ -747,6 +828,7 @@ final class GalleryViewer extends FrameLayout {
                 flight = null;
                 busy = false;
                 if (!cancelled && done != null) done.run();
+                if (!cancelled) syncAnimationPlayback();
             }
         });
         motion.start();
@@ -801,5 +883,7 @@ final class GalleryViewer extends FrameLayout {
         if (motion != null) motion.cancel();
         cancelContact();
         longPhoto.release();
+        animatedLoader.close();
+        detachAnimation();
     }
 }

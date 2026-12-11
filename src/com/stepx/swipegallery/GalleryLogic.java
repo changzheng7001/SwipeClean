@@ -5,6 +5,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
 
 final class GalleryLogic {
     private GalleryLogic() {}
@@ -72,6 +74,18 @@ final class GalleryLogic {
             }
         }
         return last;
+    }
+
+    static <T> List<T> visibleMedia(List<T> ordered, Function<T, String> key, Set<String> hidden) {
+        ArrayList<T> visible = new ArrayList<>(ordered.size());
+        for (T item : ordered) if (!hidden.contains(key.apply(item))) visible.add(item);
+        return visible;
+    }
+    static float unitProgress(float value) {
+        return Float.isNaN(value) ? 0f : Math.max(0f, Math.min(1f, value));
+    }
+    static int fastScrollRow(float fraction, int count) {
+        return count <= 0 ? -1 : Math.round(unitProgress(fraction) * (count - 1));
     }
 
     static int neighbor(int index, int step, int count) {

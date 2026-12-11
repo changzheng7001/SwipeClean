@@ -14,13 +14,6 @@
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:enforceStatusBarContrast">false</item>
     </style>
-    <style name="GalleryFastScroll">
-        <item name="android:fastScrollThumbDrawable">@drawable/fast_thumb</item>
-        <item name="android:fastScrollPreviewBackgroundLeft">@drawable/fast_preview</item>
-        <item name="android:fastScrollPreviewBackgroundRight">@drawable/fast_preview</item>
-        <item name="android:fastScrollTextColor">#FFF4F8FA</item>
-        <item name="android:textSize">15sp</item>
-    </style>
     <style name="GalleryDatePicker" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:datePickerStyle">@style/GalleryDatePickerWidget</item>
         <item name="android:colorAccent">#A3E6CE</item>

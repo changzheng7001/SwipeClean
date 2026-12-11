@@ -50,6 +50,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Map<String, Integer> counts = new HashMap<>();
+    private List<MediaLibrary.Item> allItems = Collections.emptyList();
     private List<MediaLibrary.Item> items = Collections.emptyList();
     private MediaLibrary library;
     private ImageLoader loader;
@@ -63,6 +64,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private TextView resetControl, resetDetails;
     private boolean resettingVisits;
     private ListView grid;
+    private GalleryFastHandle fastHandle;
+    private PendingReview review;
     private TextView emptyLabel, access, batchControl;
     private View date;
     private int index = -1, generation, restoreRow, restoreRowTop;
@@ -130,12 +133,9 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         grid.setItemsCanFocus(true);
         grid.setCacheColorHint(Color.TRANSPARENT);
         grid.setClipToPadding(false);
-        grid.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-        grid.setFastScrollStyle(R.style.GalleryFastScroll);
-        // The thumb drawable reserves 18dp to its right; keep the tap target over the grid.
-        grid.setVerticalScrollbarPosition(View.SCROLLBAR_POSITION_RIGHT);
+        grid.setVerticalScrollBarEnabled(false);
         grid.setVerticalFadingEdgeEnabled(false);
-        adapter = new GalleryGrid(this, loader, counts, batch, new GalleryGrid.Listener() {
+        adapter = new GalleryGrid(this, loader, counts, new GalleryGrid.Listener() {
             @Override public void open(int item) { show(item, true); }
             @Override public void date(LocalDate day) { pickDate(day); }
         });
@@ -145,9 +145,11 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
                 LocalDate anchor = adapter.dateAt(grid.getFirstVisiblePosition());
                 if (adapter.configureWidth(r-l) && anchor != null) grid.setSelection(adapter.datePosition(anchor));
             }
-            refreshFastScroll();
+            if (fastHandle != null) fastHandle.refresh();
         });
         gallery.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        fastHandle = new GalleryFastHandle(this, grid, adapter);
+        gallery.addView(fastHandle, new FrameLayout.LayoutParams(-1, -1));
 
         int pad = Glass.dp(this, 6);
         galleryHeader = new LinearLayout(this);
@@ -207,22 +209,14 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             updatingGridPadding = false;
             if (destroyed) return;
             int leading = safeInsets.top + galleryHeader.getHeight();
+            fastHandle.safeTrack(leading + Glass.dp(this, 4), safeInsets.bottom
+                    + (batchControl.getVisibility() == View.VISIBLE ? batchControl.getHeight() : 0) + Glass.dp(this, 10));
             int trailing = batchControl.getVisibility() == View.VISIBLE
                     ? safeInsets.bottom + batchControl.getHeight() + Glass.dp(this, 12) : 0;
             if (grid.getPaddingTop() != leading || grid.getPaddingBottom() != trailing) {
                 grid.setPadding(0, leading, 0, trailing);
             }
         });
-    }
-
-    private void refreshFastScroll() {
-        // The native fast thumb maps the length of the track to the whole chronological list,
-        // instead of treating a swipe on the edge as ordinary one-screen scrolling.
-        boolean canJump = (adapter.getCount() > grid.getChildCount() && grid.getHeight() > 0)
-                || grid.canScrollVertically(-1) || grid.canScrollVertically(1);
-        if (grid.isFastScrollAlwaysVisible() != canJump) grid.setFastScrollAlwaysVisible(canJump);
-        if (grid.isFastScrollEnabled() != canJump) grid.setFastScrollEnabled(canJump);
-        grid.setVerticalScrollBarEnabled(false);
     }
 
     private void applySafeMargins(View view, Insets safe) {
@@ -500,7 +494,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         access.setVisibility(hasFullAccess() ? View.GONE : View.VISIBLE);
         access.setText(hasAnyAccess() ? "管理照片与视频访问" : "允许读取照片与视频");
         emptyLabel.setText(!hasAnyAccess() ? "授权后即可查看本机照片和视频"
-                : loaded ? "没有可访问的照片或视频" : "正在读取图库…");
+                : loaded ? (batch.size() > 0 ? "图库没有可显示的项目，可在待清理中恢复" : "没有可访问的照片或视频")
+                : "正在读取图库…");
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] granted) {
         super.onRequestPermissionsResult(request, permissions, granted);
@@ -554,11 +549,14 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             return;
         }
         int version = ++generation;
+        Set<String> checked = batch.snapshot();
         worker.execute(() -> {
-            List<MediaLibrary.Item> scanned;
+            MediaLibrary.Scan scanned;
+            boolean full = hasFullAccess();
+            Set<String> volumesBefore = full ? library.availableVolumes() : Collections.emptySet();
             Map<String, Integer> previous;
             try {
-                scanned = library.scan();
+                scanned = library.scanState();
                 previous = library.visits();
             } catch (RuntimeException e) {
                 ui.post(() -> {
@@ -567,6 +565,9 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
                 });
                 return;
             }
+            Set<String> confirmedVolumes = new HashSet<>(volumesBefore);
+            if (!hasFullAccess() || !scanned.complete) confirmedVolumes.clear();
+            else confirmedVolumes.retainAll(library.availableVolumes());
             ui.post(() -> {
                 if (destroyed || resettingVisits || version != generation) return;
                 if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
@@ -576,7 +577,13 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
                 for (Map.Entry<String, Integer> entry : previous.entrySet()) {
                     counts.merge(entry.getKey(), entry.getValue(), Math::max);
                 }
-                apply(scanned);
+                if (hasFullAccess() && !confirmedVolumes.isEmpty()) {
+                    Set<String> visibleKeys = new HashSet<>();
+                    for (MediaLibrary.Item item : scanned.items)
+                        if (batch.contains(item.key)) visibleKeys.add(item.key);
+                    if (batch.pruneMissing(visibleKeys, confirmedVolumes, checked)) saveMarks();
+                }
+                apply(scanned.items);
             });
         });
     }
@@ -586,16 +593,12 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         MediaLibrary.Item at = around(0);
         String key = at == null ? restoredKey : at.key;
         restoredKey = null;
-        List<MediaLibrary.Item> filtered = new ArrayList<>(scanned.size());
+        allItems = scanned;
         Set<String> stillListed = new HashSet<>();
-        for (MediaLibrary.Item item : scanned) {
+        for (MediaLibrary.Item item : allItems)
             if (excludedTrash.contains(item.key)) stillListed.add(item.key);
-            else filtered.add(item);
-        }
         excludedTrash.retainAll(stillListed);
-        items = filtered;
-        gridDecorDirty = false;
-        adapter.replace(items);
+        rebuildVisible();
         if (initial && restoreRow < adapter.getCount()) grid.setSelectionFromTop(restoreRow, restoreRowTop);
         int newIndex = find(key);
         if (newIndex >= 0) {
@@ -610,7 +613,28 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             else overview();
         }
         stateOfGrid();
+        if (review != null) review.refresh(allItems, batch.snapshot());
     }
+
+    private void rebuildVisible() {
+        int firstRow = grid.getFirstVisiblePosition();
+        LocalDate anchorDay = adapter.dateAt(firstRow);
+        View child = grid.getChildAt(0);
+        int offset = child == null ? 0 : child.getTop() - grid.getPaddingTop();
+        GalleryLogic.Row row = anchorDay == null ? null : adapter.getItem(firstRow);
+        String anchorKey = row == null || row.count == 0 ? null : items.get(row.first).key;
+        Set<String> hidden = batch.snapshot();
+        hidden.addAll(excludedTrash);
+        items = GalleryLogic.visibleMedia(allItems, it -> it.key, hidden);
+        gridDecorDirty = false;
+        adapter.replace(items);
+        if (anchorDay != null) {
+            int anchorIndex = find(anchorKey);
+            int target = anchorIndex < 0 ? adapter.datePosition(anchorDay) : adapter.itemPosition(anchorIndex);
+            if (target >= 0) grid.setSelectionFromTop(target, offset);
+        }
+    }
+
     private int find(String key) {
         if (key == null) return -1;
         for (int i = 0; i < items.size(); i++) {
@@ -623,7 +647,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
         refreshAccessControl();
         refreshBatch();
-        grid.post(this::refreshFastScroll);
+        grid.post(fastHandle::refresh);
     }
     private void pickDate(LocalDate base) {
         if (items.isEmpty()) return;
@@ -735,11 +759,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         }
     }
     private int nextAfterMarkIndex() {
-        if (index < 0) return -1;
-        for (int i = index + 1; i < items.size(); i++) {
-            if (!batch.contains(items.get(i).key)) return i;
-        }
-        return -1;
+        return GalleryLogic.neighbor(index, 1, items.size());
     }
 
     @Override public MediaLibrary.Item nextAfterMark() {
@@ -756,18 +776,15 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         }
         saveMarks();
         refreshBatch();
-        invalidateGridDecor();
         waitingAnimation = true;
         viewer.afterTrash(() -> {
             waitingAnimation = false;
-            int next = nextAfterMarkIndex();
-            if (next >= 0) {
-                index = next;
-                visit();
-                refreshBatch();
-            } else {
-                overview();
-            }
+            MediaLibrary.Item next = nextAfterMark();
+            rebuildVisible();
+            index = next == null ? -1 : find(next.key);
+            if (index >= 0) visit();
+            else overview();
+            stateOfGrid();
         });
     }
 
@@ -788,57 +805,35 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
 
     @Override public void openBatch() {
-        if (batch.size() == 0 || preparingTrash || pendingTrash != null || waitingAnimation || viewer.inMotion()) return;
+        if (review != null || batch.size() == 0 || preparingTrash || pendingTrash != null || waitingAnimation || viewer.inMotion()) return;
         viewer.stopPlayback();
-        Dialog dialog = new Dialog(this);
-        dialog.getWindow().requestFeature(Window.FEATURE_NO_TITLE);
-        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(Glass.panel(this, 24));
-        int inset = Glass.dp(this, 18);
-        panel.setPadding(inset, inset, inset, inset);
-        panel.addView(Glass.label(this, "待清理 " + batch.size() + " 项", 19));
-        TextView note = Glass.label(this, "上滑只是标记，原文件还在。提交后，Android 会为这一批弹出一次回收站确认。", 14);
-        note.setMaxWidth(Glass.dp(this, 260));
-        note.setPadding(0, inset / 2, 0, inset);
-        panel.addView(note);
-        MediaLibrary.Item current = around(0);
-        if (current != null && batch.contains(current.key)) {
-            addBatchAction(panel, "取消当前这项的标记", () -> {
-                batch.remove(Collections.singleton(current.key));
+        fullScreenChanged(false);
+        review = new PendingReview(this, loader, new PendingReview.Listener() {
+            @Override public void restore(Set<String> keys) {
+                batch.remove(keys);
                 changedMarks();
-                dialog.dismiss();
-            });
-        }
-        addBatchAction(panel, "提交系统确认", () -> {
-            dialog.dismiss();
-            submitBatch();
+            }
+            @Override public void submit() { submitBatch(); }
+            @Override public void closed() {
+                review = null;
+                fullScreenChanged(viewer.getVisibility() == View.VISIBLE && viewer.isFullscreen());
+            }
         });
-        addBatchAction(panel, "清空标记（不删除文件）", () -> {
-            batch.remove(batch.snapshot());
-            changedMarks();
-            dialog.dismiss();
-        });
-        addBatchAction(panel, "暂不处理", dialog::dismiss);
-        dialog.setContentView(panel);
-        dialog.show();
-    }
-
-    private void addBatchAction(LinearLayout panel, String title, Runnable action) {
-        TextView button = Glass.control(this, title);
-        button.setGravity(Gravity.CENTER);
-        button.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
-        row.topMargin = Glass.dp(this, 5);
-        panel.addView(button, row);
+        review.refresh(allItems, batch.snapshot());
+        review.show();
     }
 
     private void changedMarks() {
         saveMarks();
-        refreshBatch();
-        invalidateGridDecor();
+        MediaLibrary.Item current = around(0);
+        rebuildVisible();
+        if (current != null) {
+            index = find(current.key);
+            if (index < 0) overview();
+            else viewer.bind();
+        }
+        stateOfGrid();
+        if (review != null) review.refresh(allItems, batch.snapshot());
     }
 
     private void submitBatch() {
@@ -913,7 +908,6 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         changedMarks();
         if (excludedTrash.contains(restoredKey)) restoredKey = null;
         // Immediately hide confirmed IDs, then rebind from the system index.
-        if (loaded) apply(items);
         scheduleScan(0);
         Toast.makeText(this, "已移入系统回收站", Toast.LENGTH_SHORT).show();
     }
@@ -935,11 +929,12 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         state.putBoolean("settings_open", settings.getVisibility() == View.VISIBLE);
         state.putInt("row", grid.getFirstVisiblePosition());
         View child = grid.getChildAt(0);
-        state.putInt("row_top", child == null ? 0 : child.getTop());
+        state.putInt("row_top", child == null ? 0 : child.getTop() - grid.getPaddingTop());
     }
     @Override protected void onDestroy() {
         destroyed = true;
         ui.removeCallbacksAndMessages(null);
+        if (review != null) review.dismiss();
         viewer.release();
         loader.close();
         worker.execute(library::close);

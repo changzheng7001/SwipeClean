@@ -15,6 +15,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.Collections;
 
 final class MediaLibrary extends SQLiteOpenHelper {
     static final class Item {
@@ -47,18 +49,35 @@ final class MediaLibrary extends SQLiteOpenHelper {
 
     MediaLibrary(Context context) {
         super(context.getApplicationContext(), "visits.db", null, 1);
-        resolver = context.getContentResolver();
+        appContext = context.getApplicationContext();
+        resolver = appContext.getContentResolver();
+    }
+
+    static final class Scan {
+        final List<Item> items;
+        final boolean complete;
+        Scan(List<Item> items, boolean complete) { this.items = items; this.complete = complete; }
+    }
+
+    private final Context appContext;
+    Set<String> availableVolumes() {
+        try { return MediaStore.getExternalVolumeNames(appContext); }
+        catch (RuntimeException e) { return Collections.emptySet(); }
     }
 
     List<Item> scan() {
+        return scanState().items;
+    }
+
+    Scan scanState() {
         ArrayList<Item> result = new ArrayList<>();
         ZoneId zone = ZoneId.systemDefault();
-        query(false, zone, result);
-        query(true, zone, result);
+        boolean photos = query(false, zone, result);
+        boolean videos = query(true, zone, result);
         result.sort(Comparator.comparingLong((Item it) -> it.time).reversed()
                 .thenComparing(Comparator.comparingLong((Item it) -> it.added).reversed())
                 .thenComparing(it -> it.key));
-        return result;
+        return new Scan(result, photos && videos);
     }
 
     private static Uri collection(boolean video, String volume) {
@@ -66,12 +85,12 @@ final class MediaLibrary extends SQLiteOpenHelper {
                 : MediaStore.Images.Media.getContentUri(volume);
     }
 
-    private void query(boolean video, ZoneId zone, List<Item> output) {
+    private boolean query(boolean video, ZoneId zone, List<Item> output) {
         String[] columns = video ? new String[]{ID, TAKEN, ADDED, MODIFIED, VOLUME, DURATION}
                 : new String[]{ID, TAKEN, ADDED, MODIFIED, VOLUME};
         Uri aggregate = collection(video, MediaStore.VOLUME_EXTERNAL);
         try (Cursor c = resolver.query(aggregate, columns, null, null, null)) {
-            if (c == null) return;
+            if (c == null) return false;
             while (c.moveToNext()) {
                 long added = c.getLong(2);
                 long time = c.getLong(1);
@@ -81,8 +100,10 @@ final class MediaLibrary extends SQLiteOpenHelper {
                 Uri uri = ContentUris.withAppendedId(collection(video, volume), c.getLong(0));
                 output.add(new Item(uri, time, added, video ? c.getLong(5) : 0L, video, zone));
             }
+            return true;
         } catch (SecurityException ignored) {
             // Photos and videos may have been granted independently.
+            return false;
         }
     }
 

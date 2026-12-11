@@ -100,6 +100,38 @@ public final class GalleryLogicTest {
         eq(1, GalleryLogic.sectionAt(starts, 4));
         eq(2, GalleryLogic.sectionAt(starts, 6));
         eq(0, GalleryLogic.sectionAt(new int[0], 0));
+        eq(-1, GalleryLogic.fastScrollRow(0f, 0));
+        eq(0, GalleryLogic.fastScrollRow(-.4f, 1001));
+        eq(1000, GalleryLogic.fastScrollRow(2f, 1001));
+        eq(500, GalleryLogic.fastScrollRow(.5f, 1001));
+        eq(0, GalleryLogic.fastScrollRow(Float.NaN, 400));
+        eq(0, GalleryLogic.fastScrollRow(1f, 1));
+
+        String gone = "content://media/external_primary/images/media/11@111";
+        String live = "content://media/external_primary/video/media/12@222";
+        String card = "content://media/1C33-10B5/images/media/13@333";
+        String addedDuringScan = "content://media/external_primary/images/media/14@444";
+        String reusedId = "content://media/external_primary/images/media/11@999";
+        List<String> media = Arrays.asList(gone, live, reusedId);
+        TrashBatch cleanup = new TrashBatch();
+        eq(true, cleanup.mark(gone));
+        eq(true, cleanup.mark(live));
+        eq(true, cleanup.mark(card));
+        java.util.Set<String> checked = cleanup.snapshot();
+        cleanup.mark(addedDuringScan);
+        eq(false, cleanup.pruneMissing(Collections.singleton(live), Collections.emptySet(), checked));
+        eq(true, cleanup.contains(gone));
+        eq(true, cleanup.pruneMissing(new java.util.HashSet<>(Arrays.asList(live, reusedId)),
+                Collections.singleton("external_primary"), checked));
+        eq(false, cleanup.contains(gone));
+        eq(true, cleanup.contains(live));
+        eq(true, cleanup.contains(card));
+        eq(true, cleanup.contains(addedDuringScan));
+        eq(false, cleanup.contains(reusedId));
+        eq(Collections.singletonList(reusedId), GalleryLogic.visibleMedia(media, it -> it, checked));
+        cleanup.remove(Collections.singleton(live));
+        eq(Arrays.asList(gone, live, reusedId), GalleryLogic.visibleMedia(media, it -> it, cleanup.snapshot()));
+        eq(Collections.emptyList(), GalleryLogic.visibleMedia(media, it -> it, new java.util.HashSet<>(media)));
         System.out.println("GalleryLogic: " + checks + " checks passed");
     }
 }
