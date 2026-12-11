@@ -61,6 +61,30 @@ public final class GalleryLogicTest {
         eq(true, GalleryLogic.greenAlpha(1) < GalleryLogic.greenAlpha(2));
         eq(true, GalleryLogic.greenAlpha(2) < GalleryLogic.greenAlpha(8));
         eq(true, GalleryLogic.greenAlpha(Integer.MAX_VALUE) < 190);
+        TrashBatch batch = new TrashBatch();
+        eq(true, batch.mark("photo-a"));
+        eq(true, batch.mark("video-b"));
+        eq(true, batch.mark("photo-a"));
+        eq(2, batch.size());
+        java.util.Set<String> pending = batch.snapshot();
+        // Merely snapshotting/submitting must not consume marks if the user cancels.
+        eq(true, batch.contains("photo-a"));
+        eq(true, TrashBatch.matches(pending, Arrays.asList("video-b", "photo-a")));
+        eq(false, TrashBatch.matches(pending, java.util.Collections.singletonList("photo-a")));
+        eq(false, TrashBatch.matches(pending, Arrays.asList("photo-a", "photo-a")));
+        eq(false, TrashBatch.matches(pending, Arrays.asList("photo-a", "different-photo")));
+        TrashBatch restored = new TrashBatch();
+        restored.restore(pending);
+        eq(pending, restored.snapshot());
+        restored.remove(Collections.singleton("photo-a"));
+        eq(Collections.singleton("video-b"), restored.snapshot());
+        eq(2, pending.size());
+        restored.remove(pending);
+        eq(0, restored.size());
+        for (int i = 0; i < 500; i++) restored.mark("item-" + i);
+        eq(500, restored.size());
+        eq(false, restored.mark("one-too-many"));
+        eq(true, restored.mark("item-1"));
         System.out.println("GalleryLogic: " + checks + " checks passed");
     }
 }

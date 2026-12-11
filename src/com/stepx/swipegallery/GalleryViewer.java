@@ -27,6 +27,7 @@ final class GalleryViewer extends FrameLayout {
         MediaLibrary.Item around(int step);
         void advance(int step);
         void trash();
+        void openBatch();
         void overview();
         void revealGrid(float opacity);
     }
@@ -40,7 +41,7 @@ final class GalleryViewer extends FrameLayout {
     private final View touch, tint;
     private final TextView date, videoAction;
     private final LinearLayout tips;
-    private final TextView hint;
+    private final TextView hint, batchAction;
     private final SeekBar seek;
     private final ScaleGestureDetector scale;
     private final int slop;
@@ -89,7 +90,7 @@ final class GalleryViewer extends FrameLayout {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 if (listener.around(-1) != null) action(info, A11Y_PREVIOUS, "上一张");
                 if (listener.around(1) != null) action(info, A11Y_NEXT, "下一张");
-                action(info, A11Y_TRASH, "移至系统回收站");
+                action(info, A11Y_TRASH, "标记待清理");
                 action(info, A11Y_OVERVIEW, "返回图库");
             }
             @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
@@ -113,7 +114,7 @@ final class GalleryViewer extends FrameLayout {
         tips = new LinearLayout(ctx);
         tips.setGravity(Gravity.CENTER);
         tips.setOrientation(LinearLayout.VERTICAL);
-        hint = Glass.label(ctx, "左右翻阅  ·  上滑移入回收站  ·  双指捏合返回", 12);
+        hint = Glass.label(ctx, "左右翻阅  ·  上滑标记清理  ·  双指捏合返回", 12);
         hint.setBackground(Glass.panel(ctx, 15));
         hint.setPadding(Glass.dp(ctx, 11), Glass.dp(ctx, 7), Glass.dp(ctx, 11), Glass.dp(ctx, 7));
         tips.addView(hint, new LinearLayout.LayoutParams(-2, -2));
@@ -136,6 +137,10 @@ final class GalleryViewer extends FrameLayout {
             }
             @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {}
         });
+        batchAction = Glass.control(ctx, "");
+        batchAction.setVisibility(GONE);
+        batchAction.setOnClickListener(v -> { if (!busy && touch.isEnabled()) listener.openBatch(); });
+        tips.addView(batchAction, new LinearLayout.LayoutParams(-2, -2));
         LayoutParams tip = corner(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         addView(tips, tip);
         scale = new ScaleGestureDetector(ctx, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -193,6 +198,12 @@ final class GalleryViewer extends FrameLayout {
         paintTransform();
     }
 
+    void updateBatch(int count, boolean currentMarked, boolean enabled) {
+        batchAction.setText(currentMarked ? "已标记  ·  待清理 " + count : "待清理 " + count);
+        batchAction.setVisibility(count > 0 ? VISIBLE : GONE);
+        batchAction.setEnabled(enabled);
+    }
+
     boolean inMotion() { return busy || velocity != null; }
 
     void setBlocked(boolean blocked) { touch.setEnabled(!blocked); }
@@ -248,7 +259,8 @@ final class GalleryViewer extends FrameLayout {
             } else if (action == MotionEvent.ACTION_UP && !multi && axis == VERTICAL
                     && GalleryLogic.trashCommit(shiftY, vy, slop, Glass.dp(getContext(), 88),
                     Glass.dp(getContext(), 950))) {
-                glide(0f, 0f, 1f, 130, listener::trash);
+                listener.trash();
+                if (!busy) glide(0f, 0f, 1f, 160, null);
             } else {
                 if (!multi && axis == AXIS_NONE && action == MotionEvent.ACTION_UP) {
                     touch.performClick();

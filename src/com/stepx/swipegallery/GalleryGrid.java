@@ -29,12 +29,14 @@ final class GalleryGrid extends BaseAdapter {
     private final int columns;
     private final int tile;
     private final Map<String, Integer> visits;
+    private final TrashBatch batch;
     private List<MediaLibrary.Item> media = Collections.emptyList();
     private List<GalleryLogic.Row> rows = Collections.emptyList();
-    GalleryGrid(Context ctx, ImageLoader loader, Map<String, Integer> visits, Listener listener) {
+    GalleryGrid(Context ctx, ImageLoader loader, Map<String, Integer> visits, TrashBatch batch, Listener listener) {
         this.ctx = ctx;
         this.loader = loader;
         this.visits = visits;
+        this.batch = batch;
         this.listener = listener;
         int width = ctx.getResources().getDisplayMetrics().widthPixels - Glass.dp(ctx, 12);
         columns = Math.max(3, Math.min(7, width / Glass.dp(ctx, 104)));
@@ -85,10 +87,12 @@ final class GalleryGrid extends BaseAdapter {
                 view.setVisibility(View.VISIBLE);
                 loader.load(view.image, item, tile, true);
                 view.overlay.setBackgroundColor(Color.argb(GalleryLogic.greenAlpha(count), 16, 220, 103));
+                boolean marked = batch.contains(item.key);
+                view.marked.setVisibility(marked ? View.VISIBLE : View.GONE);
                 view.video.setVisibility(item.video ? View.VISIBLE : View.GONE);
                 if (item.video) view.video.setText("▶  " + duration(item.duration));
                 view.setContentDescription(item.day.format(HEADER) + (item.video ? " 视频" : " 照片")
-                        + (count > 0 ? "，已浏览 " + count + " 次" : "，未浏览"));
+                        + (count > 0 ? "，已浏览 " + count + " 次" : "，未浏览") + (marked ? "，标记待清理" : ""));
                 view.setOnClickListener(v -> listener.open(index));
             }
         }
@@ -111,7 +115,7 @@ final class GalleryGrid extends BaseAdapter {
     private static final class Tile extends FrameLayout {
         final ImageView image;
         final View overlay;
-        final TextView video;
+        final TextView video, marked;
         Tile(Context ctx) {
             super(ctx);
             setBackgroundColor(0x24253442);
@@ -127,6 +131,13 @@ final class GalleryGrid extends BaseAdapter {
             LayoutParams inset = new LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
             inset.setMargins(0, 0, Glass.dp(ctx, 3), Glass.dp(ctx, 3));
             addView(video, inset);
+            marked = Glass.label(ctx, "待清理", 11);
+            marked.setTextColor(0xFFFFB9C6);
+            marked.setBackground(Glass.panel(ctx, 9));
+            marked.setPadding(Glass.dp(ctx, 5), Glass.dp(ctx, 2), Glass.dp(ctx, 5), Glass.dp(ctx, 2));
+            LayoutParams badge = new LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+            badge.setMargins(Glass.dp(ctx, 3), Glass.dp(ctx, 3), 0, 0);
+            addView(marked, badge);
         }
     }
 }

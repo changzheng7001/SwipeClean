@@ -11,6 +11,7 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
@@ -33,6 +34,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -48,10 +51,15 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private GalleryViewer viewer;
     private LinearLayout gallery, empty;
     private ListView grid;
-    private TextView date, emptyLabel, access;
+    private TextView date, emptyLabel, access, batchControl;
     private int index = -1, generation, restoreRow, restoreRowTop;
     private boolean observerRegistered, destroyed, waitingAnimation, loaded;
-    private String pendingTrash, restoredKey, excludedTrash;
+    private final TrashBatch batch = new TrashBatch();
+    private final Set<String> excludedTrash = new HashSet<>();
+    private List<String> pendingTrash;
+    private String restoredKey;
+    private boolean preparingTrash, foreground;
+    private static final String MARKS = "trash_marks_v1";
     private final Runnable reload = this::scan;
     private final ContentObserver observer = new ContentObserver(ui) {
         @Override public void onChange(boolean selfChange) { scheduleScan(220); }
@@ -60,9 +68,11 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         configureWindow();
+        batch.restore(getPreferences(MODE_PRIVATE).getStringSet(MARKS, Collections.emptySet()));
         if (state != null) {
-            pendingTrash = state.getString("pending");
-            excludedTrash = state.getString("excluded");
+            pendingTrash = state.getStringArrayList("pending_batch");
+            List<String> excluded = state.getStringArrayList("excluded_batch");
+            if (excluded != null) excludedTrash.addAll(excluded);
             restoredKey = state.getString("item");
             restoreRow = state.getInt("row");
             restoreRowTop = state.getInt("row_top");
@@ -122,13 +132,19 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         gallery.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout content = new FrameLayout(this);
         gallery.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        batchControl = Glass.control(this, "");
+        batchControl.setOnClickListener(v -> openBatch());
+        LinearLayout.LayoutParams batchParams = new LinearLayout.LayoutParams(-2, -2);
+        batchParams.gravity = Gravity.CENTER_HORIZONTAL;
+        batchParams.setMargins(0, pad, 0, pad);
+        gallery.addView(batchControl, batchParams);
         grid = new ListView(this);
         grid.setDivider(null);
         grid.setItemsCanFocus(true);
         grid.setCacheColorHint(Color.TRANSPARENT);
         grid.setClipToPadding(false);
         grid.setPadding(0, 0, 0, Glass.dp(this, 8));
-        adapter = new GalleryGrid(this, loader, counts, new GalleryGrid.Listener() {
+        adapter = new GalleryGrid(this, loader, counts, batch, new GalleryGrid.Listener() {
             @Override public void open(int item) { show(item, true); }
             @Override public void date(LocalDate day) { pickDate(day); }
         });
@@ -146,6 +162,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         viewer = new GalleryViewer(this, loader, this);
         viewer.setVisibility(View.GONE);
         root.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
+        refreshBatch();
         refreshAccessControl();
     }
 
@@ -191,9 +208,14 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
         refreshAccessControl();
         observe();
-        if (pendingTrash == null && !waitingAnimation) scheduleScan(0);
+        if (pendingTrash == null && !preparingTrash && !waitingAnimation) scheduleScan(0);
+    }
+    @Override protected void onPause() {
+        foreground = false;
+        super.onPause();
     }
     @Override protected void onStop() {
         viewer.stopPlayback();
@@ -220,7 +242,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
     private void scan() {
         if (destroyed) return;
-        if (pendingTrash != null || waitingAnimation || viewer.inMotion()) {
+        if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
             scheduleScan(350);
             return;
         }
@@ -240,7 +262,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             }
             ui.post(() -> {
                 if (destroyed || version != generation) return;
-                if (pendingTrash != null || waitingAnimation || viewer.inMotion()) {
+                if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
                     scheduleScan(350);
                     return;
                 }
@@ -258,12 +280,12 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         String key = at == null ? restoredKey : at.key;
         restoredKey = null;
         List<MediaLibrary.Item> filtered = new ArrayList<>(scanned.size());
-        boolean stillListed = false;
+        Set<String> stillListed = new HashSet<>();
         for (MediaLibrary.Item item : scanned) {
-            if (item.key.equals(excludedTrash)) stillListed = true;
+            if (excludedTrash.contains(item.key)) stillListed.add(item.key);
             else filtered.add(item);
         }
-        if (!stillListed) excludedTrash = null;
+        excludedTrash.retainAll(stillListed);
         items = filtered;
         adapter.replace(items);
         if (initial && restoreRow < adapter.getCount()) grid.setSelectionFromTop(restoreRow, restoreRowTop);
@@ -292,6 +314,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         date.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
         empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
         refreshAccessControl();
+        refreshBatch();
     }
     private void pickDate(LocalDate base) {
         if (items.isEmpty()) return;
@@ -335,11 +358,12 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         dialog.show();
     }
     private void show(int selected, boolean mark) {
-        if (selected < 0 || selected >= items.size() || pendingTrash != null) return;
+        if (selected < 0 || selected >= items.size() || pendingTrash != null || preparingTrash) return;
         index = selected;
         if (mark) visit();
         viewer.setBlocked(false);
         viewer.setVisibility(View.VISIBLE);
+        refreshBatch();
         gallery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         viewer.open();
     }
@@ -351,6 +375,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         int target = GalleryLogic.neighbor(index, step, items.size());
         if (target >= 0) {
             index = target;
+            refreshBatch();
             visit();
         }
     }
@@ -388,62 +413,185 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
     @Override public void trash() {
         MediaLibrary.Item item = around(0);
-        if (item == null || pendingTrash != null || waitingAnimation) return;
-        viewer.stopPlayback();
-        try {
-            PendingIntent access = MediaStore.createTrashRequest(getContentResolver(),
-                    Collections.singletonList(item.uri), true);
-            pendingTrash = item.key;
-            viewer.setBlocked(true);
-            startIntentSenderForResult(access.getIntentSender(), TRASH_REQUEST, null, 0, 0, 0);
-        } catch (Exception e) {
-            pendingTrash = null;
-            viewer.setBlocked(false);
-            Toast.makeText(this, "不能移入回收站，文件未删除", Toast.LENGTH_SHORT).show();
-        }
-    }
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request != TRASH_REQUEST) return;
-        String key = pendingTrash;
-        pendingTrash = null;
-        viewer.setBlocked(false);
-        if (result != RESULT_OK || key == null) {
-            scheduleScan(0);
+        if (item == null || pendingTrash != null || preparingTrash || waitingAnimation) return;
+        if (!batch.contains(item.key) && !batch.mark(item.key)) {
+            Toast.makeText(this, "已标记 500 项，请先提交这一批或取消一些标记", Toast.LENGTH_SHORT).show();
             return;
         }
-        excludedTrash = key;
-        int existing = find(key);
-        if (existing < 0 || index != existing) {
-            if (key.equals(restoredKey)) restoredKey = null;
-            scheduleScan(0);
-            return;
-        }
+        saveMarks();
+        refreshBatch();
+        adapter.notifyDataSetChanged();
         waitingAnimation = true;
         viewer.afterTrash(() -> {
             waitingAnimation = false;
-            List<MediaLibrary.Item> remaining = new ArrayList<>(items);
-            remaining.remove(existing);
-            items = remaining;
-            adapter.replace(items);
-            index = GalleryLogic.nextAfterRemoval(existing, items.size());
-            if (index >= 0) visit();
-            else overview();
-            stateOfGrid();
-            scheduleScan(0);
+            int next = index + 1;
+            while (next < items.size() && batch.contains(items.get(next).key)) next++;
+            if (next < items.size()) {
+                index = next;
+                visit();
+                refreshBatch();
+            } else {
+                overview();
+            }
         });
+    }
+
+    private void saveMarks() {
+        getPreferences(MODE_PRIVATE).edit().putStringSet(MARKS, batch.snapshot()).apply();
+    }
+
+    private void refreshBatch() {
+        if (batchControl == null || viewer == null) return;
+        boolean available = pendingTrash == null && !preparingTrash;
+        String label = "待清理 " + batch.size();
+        batchControl.setText(label);
+        batchControl.setVisibility(batch.size() == 0 ? View.GONE : View.VISIBLE);
+        batchControl.setEnabled(available);
+        MediaLibrary.Item current = around(0);
+        viewer.updateBatch(batch.size(), current != null && batch.contains(current.key), available);
+    }
+
+    @Override public void openBatch() {
+        if (batch.size() == 0 || preparingTrash || pendingTrash != null || waitingAnimation || viewer.inMotion()) return;
+        viewer.stopPlayback();
+        Dialog dialog = new Dialog(this);
+        dialog.getWindow().requestFeature(Window.FEATURE_NO_TITLE);
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Glass.panel(this, 24));
+        int inset = Glass.dp(this, 18);
+        panel.setPadding(inset, inset, inset, inset);
+        panel.addView(Glass.label(this, "待清理 " + batch.size() + " 项", 19));
+        TextView note = Glass.label(this, "上滑只是标记，原文件还在。提交后，Android 会为这一批弹出一次回收站确认。", 14);
+        note.setMaxWidth(Glass.dp(this, 260));
+        note.setPadding(0, inset / 2, 0, inset);
+        panel.addView(note);
+        MediaLibrary.Item current = around(0);
+        if (current != null && batch.contains(current.key)) {
+            addBatchAction(panel, "取消当前这项的标记", () -> {
+                batch.remove(Collections.singleton(current.key));
+                changedMarks();
+                dialog.dismiss();
+            });
+        }
+        addBatchAction(panel, "提交系统确认", () -> {
+            dialog.dismiss();
+            submitBatch();
+        });
+        addBatchAction(panel, "清空标记（不删除文件）", () -> {
+            batch.remove(batch.snapshot());
+            changedMarks();
+            dialog.dismiss();
+        });
+        addBatchAction(panel, "暂不处理", dialog::dismiss);
+        dialog.setContentView(panel);
+        dialog.show();
+    }
+
+    private void addBatchAction(LinearLayout panel, String title, Runnable action) {
+        TextView button = Glass.control(this, title);
+        button.setGravity(Gravity.CENTER);
+        button.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
+        row.topMargin = Glass.dp(this, 5);
+        panel.addView(button, row);
+    }
+
+    private void changedMarks() {
+        saveMarks();
+        refreshBatch();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void submitBatch() {
+        if (pendingTrash != null || preparingTrash || batch.size() == 0) return;
+        Set<String> selection = batch.snapshot();
+        preparingTrash = true;
+        viewer.setBlocked(true);
+        refreshBatch();
+        worker.execute(() -> {
+            try {
+                List<String> keys = new ArrayList<>();
+                List<Uri> uris = new ArrayList<>();
+                for (MediaLibrary.Item current : library.scan()) {
+                    if (selection.contains(current.key)) {
+                        keys.add(current.key);
+                        uris.add(current.uri);
+                    }
+                }
+                ui.post(() -> {
+                    if (destroyed) return;
+                    if (!foreground) {
+                        preparingTrash = false;
+                        viewer.setBlocked(false);
+                        refreshBatch();
+                        return;
+                    }
+                    // Never silently submit a different subset than the user saw.
+                    if (!TrashBatch.matches(selection, keys)) {
+                        preparingTrash = false;
+                        viewer.setBlocked(false);
+                        refreshBatch();
+                        Toast.makeText(this, "有标记项目已移走或未授权，请恢复访问或清空后重新标记", Toast.LENGTH_LONG).show();
+                        scheduleScan(0);
+                        return;
+                    }
+                    try {
+                        PendingIntent request = MediaStore.createTrashRequest(getContentResolver(), uris, true);
+                        pendingTrash = keys;
+                        preparingTrash = false;
+                        startIntentSenderForResult(request.getIntentSender(), TRASH_REQUEST, null, 0, 0, 0);
+                    } catch (Exception e) {
+                        trashError();
+                    }
+                });
+            } catch (RuntimeException e) {
+                ui.post(() -> { if (!destroyed) trashError(); });
+            }
+        });
+    }
+
+    private void trashError() {
+        preparingTrash = false;
+        pendingTrash = null;
+        viewer.setBlocked(false);
+        refreshBatch();
+        Toast.makeText(this, "无法提交，原文件没有改动，标记仍保留", Toast.LENGTH_LONG).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != TRASH_REQUEST) return;
+        List<String> submitted = pendingTrash;
+        pendingTrash = null;
+        viewer.setBlocked(false);
+        if (result != RESULT_OK || submitted == null) {
+            refreshBatch();
+            scheduleScan(0);
+            return;
+        }
+        excludedTrash.addAll(submitted);
+        batch.remove(submitted);
+        changedMarks();
+        if (excludedTrash.contains(restoredKey)) restoredKey = null;
+        // Immediately hide confirmed IDs, then rebind from the system index.
+        if (loaded) apply(items);
+        scheduleScan(0);
+        Toast.makeText(this, "已移入系统回收站", Toast.LENGTH_SHORT).show();
     }
     @Override public void onBackPressed() {
         if (viewer.getVisibility() == View.VISIBLE) {
-            if (pendingTrash == null && !waitingAnimation) {
+            if (pendingTrash == null && !preparingTrash && !waitingAnimation) {
                 viewer.exitAnimated();
             }
         } else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putString("pending", pendingTrash);
-        state.putString("excluded", excludedTrash);
+        if (pendingTrash != null) state.putStringArrayList("pending_batch", new ArrayList<>(pendingTrash));
+        state.putStringArrayList("excluded_batch", new ArrayList<>(excludedTrash));
         MediaLibrary.Item item = around(0);
         if (item != null) state.putString("item", item.key);
         state.putInt("row", grid.getFirstVisiblePosition());
