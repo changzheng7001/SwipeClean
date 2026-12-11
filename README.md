@@ -1,10 +1,24 @@
 # 划图清理 · SwipeClean
 
-全屏划卡清照片的小工具。上滑扔、下滑留、左滑稍后、右滑撤回。原生 Java 写的，不联网、不加依赖、不上传任何照片。
+[![Release](https://img.shields.io/github/v/release/changzheng7001/SwipeClean?include_prereleases&label=release)](https://github.com/changzheng7001/SwipeClean/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-green)](https://developer.android.com)
 
-**当前版本 v6.9.0** · [下载安装包](https://github.com/changzheng7001/SwipeClean/releases/latest)
+全屏划卡整理照片的 Android 小工具：上滑扔、下滑留、左滑稍后、右滑撤回。原生 Java，无第三方运行依赖，不联网，不上传任何照片。
 
-## 怎么用
+**当前版本 v6.9.0** · [下载安装包](https://github.com/changzheng7001/SwipeClean/releases/latest) · [测试清单](docs/testing.md)
+
+## 特性
+
+- **背景真透明**：没有实色底，玻璃控件之外能直接看到外面的画面，滑动时也透。
+- **总览是缩放出来的**：双指捏合，当前照片和四堆缩略图从中心缩放铺开成面板，双击空白再缩回去，接着原进度。
+- **照片不裁边**：留边时完整显示在工具栏之间，铺满时延伸到屏幕边缘；比例不合宁可留透明边，也不切照片。
+- **玻璃质感**：工具栏、设置、筛选、复核共用一套自绘玻璃，浮层只柔化它下面的那张照片，不截别的应用。
+- **工具栏随便摆**：长按任一工具就能拖到底部或隐藏区，位置会记住。
+- **有手感**：划动带方向色光，撤回时上一张从原牌堆跟手滑回，震动和轻音效能分别关掉。
+- **八步练习**：首次打开用示例牌练一遍，做对才解锁下一步。
+
+## 使用
 
 | 手势 | 效果 |
 | --- | --- |
@@ -13,21 +27,42 @@
 | ← 左滑 | 稍后再说 |
 | → 右滑 | 撤回上一步 |
 
-底部三个数字是待清理、保留、稍后，点一下能进去复核。双指捏合打开总览，能看到中间照片和四堆缩略图。
+底部三个数字分别是待清理、保留、稍后，点一下能进去复核；双指捏合打开总览。
 
-## 特点
+## 安装与构建
 
-- **背景真透明**：App 没有实色底，玻璃控件之外能直接看到外面的画面，滑动时也透。
-- **总览是缩放出来的**：双指捏合，当前照片和四堆缩略图从中心缩放铺开成面板，双击空白再缩回去，接着原进度。
-- **照片不裁边**：留边时完整显示在工具栏之间，铺满时延伸到屏幕边缘；比例不合宁可留透明边，也不切照片。
-- **玻璃质感**：工具栏、设置、筛选、复核共用一套自绘玻璃，浮层只柔化它下面的那张照片，不截别的应用。
-- **工具栏随便摆**：长按任一工具就能拖到底部或隐藏区，位置会记住，设置也可进自定义。
-- **有手感**：划动带方向色光，撤回时上一张从原牌堆跟手滑回，震动和轻音效能分别关掉。
-- **八步练习**：首次打开用示例牌练一遍，做对才解锁下一步，也能从设置重看。
+安装：到 [Releases](https://github.com/changzheng7001/SwipeClean/releases/latest) 下载 APK 直接装，需要 Android 8.0（API 26）及以上。
+
+从源码构建（需 JDK 17 与 Android SDK，设置 `ANDROID_SDK_ROOT`）：
+
+```bash
+bash scripts/check.sh   # 只编译和跑测试，不产出 APK
+bash build.sh           # 产出 build/SwipeClean.apk（未签名）
+```
+
+签名：设置 `KEYSTORE`、`KS_ALIAS`、`KS_PASS`（可选 `KEY_PASS`）后运行 `build.sh`，签名包写入 `build/SwipeClean.apk`；密钥与口令不要提交到仓库。
 
 ## 删除安全
 
-先标记，再点「待清理」逐张复核，最后统一交给系统回收站——Android 11 以上走系统回收站请求，8–10 只做标记不动原图。单次最多提交 500 张，中途取消系统确认会保留标记。
+1. 先标记，再点「待清理」逐张复核，可取消误标。
+2. 点「移到回收站」后还需在 Android 系统界面确认一次，取消确认会保留标记。
+3. Android 11 及以上走系统回收站请求；8–10 只做标记不动原图。单次最多提交 500 张。
+
+## 项目结构
+
+```
+AndroidManifest.xml       Manifest（权限、自适应图标、透明主题）
+res/                      图标、主题、字符串
+src/com/stepx/swipeclean/
+  MainActivity.java       页面、手势、筛选、权限与系统确认流程
+  MediaRepository.java    相册读取、元数据、身份匹配与排序
+  ReviewState.java        标记与稍后决策、日历边界（可持久化）
+  ReviewDialog.java       清理前复核列表与预览
+scripts/check.sh          源码编译与回归测试
+tests/                    JVM 单元测试
+build.sh                  无 Gradle 的最小构建脚本
+docs/                     测试清单、路线图、历史记录
+```
 
 ## 版本时间线
 
@@ -80,18 +115,14 @@
 | 12-11 11:24 | v6.8.0 | 91,712 B | `a7f7c985` | 工具栏自定义、总览四堆可点、撤回跟手 |
 | 12-11 15:12 | v6.9.0 | 99,904 B | `ba4a27d9` | 留边圆角、方向色光、反馈开关、八步练习 |
 
-## 构建
+## 文档
 
-```bash
-bash build.sh    # 产物 build/SwipeClean.apk，需 JDK 17 + Android SDK
-```
+[测试清单](docs/testing.md) · [开发路线](docs/roadmap.md) · [历史记录](docs/history.md) · [图标预览](docs/icon-preview.svg)
 
-只检查代码不打包：`bash scripts/check.sh`。
+## 贡献
 
-## 更多
-
-[测试清单](docs/testing.md) · [开发路线](docs/roadmap.md) · [历史记录](docs/history.md)
+欢迎提 Issue 或 PR。改动请先跑 `bash scripts/check.sh`，回归测试通过再提交。
 
 ## 许可证
 
-MIT
+[MIT](./LICENSE)
