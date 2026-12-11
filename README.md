@@ -1,4 +1,4 @@
-# 一列图库 · SwipeGallery
+# 一掠图库 · SwipeGallery
 
 独立于划图清理的极简图库。这个分支不会替换原 App：独立包名 com.stepx.swipegallery，可同时安装。Android 11 及以上，原生 Java，无第三方运行时依赖。
 
