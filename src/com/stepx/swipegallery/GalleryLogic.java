@@ -82,8 +82,15 @@ final class GalleryLogic {
         return count >= Integer.MAX_VALUE ? Integer.MAX_VALUE : Math.max(0, count) + 1;
     }
 
+    static String dayTitle(LocalDate day, LocalDate today) {
+        if (day.equals(today)) return "今天";
+        if (day.equals(today.minusDays(1))) return "昨天";
+        return (day.getYear() == today.getYear() ? "" : day.getYear() + "年")
+                + day.getMonthValue() + "月" + day.getDayOfMonth() + "日";
+    }
+
     static int greenAlpha(int count) {
         if (count <= 0) return 0;
-        return 28 + (int) (148 * (1 - Math.exp(-.24 * count)));
+        return 6 + (int) (62 * (1 - Math.exp(-.25 * count)));
     }
 }

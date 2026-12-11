@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
 import android.view.Gravity;
@@ -31,6 +32,18 @@ final class Glass {
         text.setShadowLayer(dp(ctx, 2), 0, dp(ctx, 1), 0xdd000000);
         return text;
     }
+    static Drawable iconBackground(Context ctx, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x50D9FAFF), softPill(ctx, radius), null);
+    }
+
+    static Drawable softPill(Context ctx, int radius) {
+        GradientDrawable body = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xD62A3746, 0xA8121C28});
+        body.setCornerRadius(dp(ctx, radius));
+        body.setStroke(Math.max(1, dp(ctx, 1)), 0x39E3F6FF);
+        return body;
+    }
+
     static TextView control(Context ctx, CharSequence title) {
         TextView text = label(ctx, title, 15);
         text.setMinHeight(dp(ctx, 48));

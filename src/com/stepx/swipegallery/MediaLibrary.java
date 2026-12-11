@@ -95,6 +95,10 @@ final class MediaLibrary extends SQLiteOpenHelper {
         return result;
     }
 
+    void clearVisits() {
+        getWritableDatabase().delete("visits", null, null);
+    }
+
     void record(String key) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();

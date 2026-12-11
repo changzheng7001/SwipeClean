@@ -10,6 +10,9 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.graphics.Outline;
+import android.graphics.drawable.GradientDrawable;
+import android.view.ViewOutlineProvider;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -26,8 +29,7 @@ final class GalleryGrid extends BaseAdapter {
     private final Context ctx;
     private final ImageLoader loader;
     private final Listener listener;
-    private final int columns;
-    private final int tile;
+    private int columns, tile;
     private final Map<String, Integer> visits;
     private final TrashBatch batch;
     private List<MediaLibrary.Item> media = Collections.emptyList();
@@ -38,10 +40,20 @@ final class GalleryGrid extends BaseAdapter {
         this.visits = visits;
         this.batch = batch;
         this.listener = listener;
-        int width = ctx.getResources().getDisplayMetrics().widthPixels - Glass.dp(ctx, 12);
-        columns = Math.max(3, Math.min(7, width / Glass.dp(ctx, 104)));
-        tile = Math.max(Glass.dp(ctx, 48), width / columns);
+        configureWidth(ctx.getResources().getDisplayMetrics().widthPixels);
     }
+    boolean configureWidth(int width) {
+        if (width <= 0) return false;
+        int gap = Glass.dp(ctx, 2);
+        int nextColumns = Math.max(3, Math.min(7, width / Glass.dp(ctx, 104)));
+        int nextTile = Math.max(1, (width - (nextColumns - 1) * gap) / nextColumns);
+        if (columns == nextColumns && tile == nextTile) return false;
+        columns = nextColumns;
+        tile = nextTile;
+        replace(media);
+        return true;
+    }
+
     void replace(List<MediaLibrary.Item> items) {
         media = items;
         ArrayList<LocalDate> dates = new ArrayList<>(items.size());
@@ -66,16 +78,33 @@ final class GalleryGrid extends BaseAdapter {
     @Override public View getView(int position, View convert, ViewGroup parent) {
         GalleryLogic.Row row = getItem(position);
         if (row.isHeader()) {
-            TextView label = convert == null ? Glass.control(ctx, "") : (TextView) convert;
-            label.setText(row.day.format(HEADER) + "  ▾");
-            label.setContentDescription(row.day.format(HEADER) + "，点按选择跳转日期");
-            label.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            label.setOnClickListener(v -> listener.date(row.day));
-            return label;
+            FrameLayout header = convert == null ? new FrameLayout(ctx) : (FrameLayout) convert;
+            TextView label;
+            if (header.getChildCount() == 0) {
+                int inset = Glass.dp(ctx, 14);
+                header.setPadding(inset, Glass.dp(ctx, 11), inset, Glass.dp(ctx, 5));
+                label = Glass.label(ctx, "", 17);
+                label.setGravity(Gravity.CENTER_VERTICAL);
+                label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                label.setPadding(Glass.dp(ctx, 10), 0, Glass.dp(ctx, 10), 0);
+                label.setBackground(Glass.softPill(ctx, 20));
+                header.addView(label, new FrameLayout.LayoutParams(-2, Glass.dp(ctx, 34), Gravity.START));
+            } else label = (TextView) header.getChildAt(0);
+            label.setText(GalleryLogic.dayTitle(row.day, LocalDate.now()) + "  ⌄");
+            header.setContentDescription(row.day.format(HEADER) + "，点按选择跳转日期");
+            header.setOnClickListener(v -> listener.date(row.day));
+            header.setFocusable(true);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return header;
         }
-        LinearLayout line = convert == null ? newLine() : (LinearLayout) convert;
+        LinearLayout line = (LinearLayout) convert;
+        if (line == null || line.getChildCount() != columns) line = newLine();
         for (int col = 0; col < columns; col++) {
             Tile view = (Tile) line.getChildAt(col);
+            if (view.getLayoutParams().height != tile) {
+                view.getLayoutParams().height = tile;
+                view.requestLayout();
+            }
             if (col >= row.count) {
                 view.setVisibility(View.INVISIBLE);
                 loader.load(view.image, null, tile, true);
@@ -86,7 +115,8 @@ final class GalleryGrid extends BaseAdapter {
                 int count = visits.getOrDefault(item.key, 0);
                 view.setVisibility(View.VISIBLE);
                 loader.load(view.image, item, tile, true);
-                view.overlay.setBackgroundColor(Color.argb(GalleryLogic.greenAlpha(count), 16, 220, 103));
+                view.overlay.setBackgroundColor(Color.argb(GalleryLogic.greenAlpha(count), 38, 150, 107));
+                view.visited.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
                 boolean marked = batch.contains(item.key);
                 view.marked.setVisibility(marked ? View.VISIBLE : View.GONE);
                 view.video.setVisibility(item.video ? View.VISIBLE : View.GONE);
@@ -107,7 +137,7 @@ final class GalleryGrid extends BaseAdapter {
         line.setOrientation(LinearLayout.HORIZONTAL);
         for (int col = 0; col < columns; col++) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, tile, 1);
-            lp.setMargins(0, Glass.dp(ctx, 2), Glass.dp(ctx, 2), 0);
+            lp.setMargins(0, 0, col < columns - 1 ? Glass.dp(ctx, 2) : 0, Glass.dp(ctx, 2));
             line.addView(new Tile(ctx), lp);
         }
         return line;
@@ -116,15 +146,22 @@ final class GalleryGrid extends BaseAdapter {
         final ImageView image;
         final View overlay;
         final TextView video, marked;
+        final View visited;
         Tile(Context ctx) {
             super(ctx);
-            setBackgroundColor(0x24253442);
+            setBackgroundColor(0x33253442);
+            setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), Glass.dp(ctx, 3));
+                }
+            });
+            setClipToOutline(true);
             setFocusable(true);
             image = new ImageView(ctx);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             overlay = new View(ctx);
             video = Glass.label(ctx, "", 12);
-            video.setBackground(Glass.panel(ctx, 10));
+            video.setBackground(Glass.softPill(ctx, 9));
             video.setPadding(Glass.dp(ctx, 6), Glass.dp(ctx, 2), Glass.dp(ctx, 6), Glass.dp(ctx, 2));
             addView(image, new LayoutParams(-1, -1));
             addView(overlay, new LayoutParams(-1, -1));
@@ -138,6 +175,15 @@ final class GalleryGrid extends BaseAdapter {
             LayoutParams badge = new LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
             badge.setMargins(Glass.dp(ctx, 3), Glass.dp(ctx, 3), 0, 0);
             addView(marked, badge);
+            visited = new View(ctx);
+            GradientDrawable dot = new GradientDrawable();
+            dot.setShape(GradientDrawable.OVAL);
+            dot.setColor(0xFF84DFB7);
+            dot.setStroke(Glass.dp(ctx, 1), 0xBC163B2C);
+            visited.setBackground(dot);
+            LayoutParams dotPos = new LayoutParams(Glass.dp(ctx, 7), Glass.dp(ctx, 7), Gravity.TOP | Gravity.END);
+            dotPos.setMargins(0, Glass.dp(ctx, 6), Glass.dp(ctx, 6), 0);
+            addView(visited, dotPos);
         }
     }
 }

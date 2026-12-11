@@ -60,7 +60,11 @@ public final class GalleryLogicTest {
         eq(0, GalleryLogic.greenAlpha(0));
         eq(true, GalleryLogic.greenAlpha(1) < GalleryLogic.greenAlpha(2));
         eq(true, GalleryLogic.greenAlpha(2) < GalleryLogic.greenAlpha(8));
-        eq(true, GalleryLogic.greenAlpha(Integer.MAX_VALUE) < 190);
+        eq(true, GalleryLogic.greenAlpha(Integer.MAX_VALUE) < 69);
+        eq("今天", GalleryLogic.dayTitle(first, first));
+        eq("昨天", GalleryLogic.dayTitle(first.minusDays(1), first));
+        eq("12月9日", GalleryLogic.dayTitle(second, first));
+        eq("2025年12月11日", GalleryLogic.dayTitle(first.minusYears(1), first));
         TrashBatch batch = new TrashBatch();
         eq(true, batch.mark("photo-a"));
         eq(true, batch.mark("video-b"));

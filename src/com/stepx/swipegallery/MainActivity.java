@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,6 +25,9 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.DatePicker;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.ScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -49,9 +54,14 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     private ImageLoader loader;
     private GalleryGrid adapter;
     private GalleryViewer viewer;
+    private FrameLayout root;
     private LinearLayout gallery, empty;
+    private LinearLayout settings;
+    private TextView resetControl, resetDetails;
+    private boolean resettingVisits;
     private ListView grid;
-    private TextView date, emptyLabel, access, batchControl;
+    private TextView emptyLabel, access, batchControl;
+    private View date;
     private int index = -1, generation, restoreRow, restoreRowTop;
     private boolean observerRegistered, destroyed, waitingAnimation, loaded;
     private final TrashBatch batch = new TrashBatch();
@@ -80,6 +90,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         library = new MediaLibrary(this);
         loader = new ImageLoader(getContentResolver());
         build();
+        if (state != null && state.getBoolean("settings_open")) openSettings();
         if (state == null && !hasAnyAccess()) {
             ui.post(() -> {
                 if (!destroyed && !hasAnyAccess()) askAccess();
@@ -98,38 +109,22 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
 
     private void build() {
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         setContentView(root);
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bounds = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout());
-            v.setPadding(bounds.left, bounds.top, bounds.right, bounds.bottom);
-            return insets;
-        });
         gallery = new LinearLayout(this);
         gallery.setOrientation(LinearLayout.VERTICAL);
         int pad = Glass.dp(this, 6);
-        gallery.setPadding(pad, pad, pad, 0);
         root.addView(gallery, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(Glass.dp(this, 10), 0, Glass.dp(this, 2), Glass.dp(this, 4));
-        TextView title = Glass.label(this, "划片图库", 23);
-        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        toolbar.addView(title, new LinearLayout.LayoutParams(0, Glass.dp(this, 52), 1));
-        date = Glass.control(this, "选日期");
-        date.setContentDescription("选择日期并跳转");
-        date.setOnClickListener(v -> {
-            LocalDate current = adapter.dateAt(grid.getFirstVisiblePosition());
-            pickDate(current == null ? LocalDate.now() : current);
-        });
-        toolbar.addView(date);
-        access = Glass.control(this, "授权");
+        date = galleryIcon(R.drawable.ic_calendar, "按日期跳转", this::chooseDateFromTop);
+        FrameLayout toolbar = screenHeader("所有照片", date,
+                galleryIcon(R.drawable.ic_options, "设置", this::openSettings));
+        gallery.addView(toolbar, new LinearLayout.LayoutParams(-1, Glass.dp(this, 60)));
+        access = Glass.control(this, "管理照片与视频访问");
         access.setOnClickListener(v -> askAccess());
-        LinearLayout.LayoutParams accessParams = new LinearLayout.LayoutParams(-2, -2);
-        accessParams.setMarginStart(pad);
-        toolbar.addView(access, accessParams);
-        gallery.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams accessSlot = new LinearLayout.LayoutParams(-2, -2);
+        accessSlot.gravity = Gravity.CENTER_HORIZONTAL;
+        accessSlot.bottomMargin = pad;
+        gallery.addView(access, accessSlot);
         FrameLayout content = new FrameLayout(this);
         gallery.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         batchControl = Glass.control(this, "");
@@ -140,6 +135,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         gallery.addView(batchControl, batchParams);
         grid = new ListView(this);
         grid.setDivider(null);
+        grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
         grid.setItemsCanFocus(true);
         grid.setCacheColorHint(Color.TRANSPARENT);
         grid.setClipToPadding(false);
@@ -149,6 +145,11 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             @Override public void date(LocalDate day) { pickDate(day); }
         });
         grid.setAdapter(adapter);
+        grid.addOnLayoutChangeListener((v, l, t, r, b, pl, pt, pr, pb) -> {
+            if (r-l == pr-pl || r <= l) return;
+            LocalDate anchor = adapter.dateAt(grid.getFirstVisiblePosition());
+            if (adapter.configureWidth(r-l) && anchor != null) grid.setSelection(adapter.datePosition(anchor));
+        });
         content.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         empty = new LinearLayout(this);
         empty.setOrientation(LinearLayout.VERTICAL);
@@ -162,8 +163,234 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         viewer = new GalleryViewer(this, loader, this);
         viewer.setVisibility(View.GONE);
         root.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
+        buildSettings();
+        root.setOnApplyWindowInsetsListener((v, w) -> {
+            Insets safe = w.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            applySafeMargins(gallery, safe);
+            applySafeMargins(viewer, safe);
+            applySafeMargins(settings, safe);
+            return w;
+        });
+        root.requestApplyInsets();
         refreshBatch();
         refreshAccessControl();
+    }
+
+    private void applySafeMargins(View view, Insets safe) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
+        if (lp.leftMargin == safe.left && lp.topMargin == safe.top
+                && lp.rightMargin == safe.right && lp.bottomMargin == safe.bottom) return;
+        lp.setMargins(safe.left, safe.top, safe.right, safe.bottom);
+        view.setLayoutParams(lp);
+    }
+
+    @Override public void fullScreenChanged(boolean fullScreen) {
+        // Do not pad the root itself: this surface extends beneath status and gesture bars.
+        int color = fullScreen ? Color.BLACK : Color.TRANSPARENT;
+        root.setBackgroundColor(color);
+        Window w = getWindow();
+        w.setStatusBarColor(color);
+        w.setNavigationBarColor(color);
+        w.setNavigationBarDividerColor(color);
+        w.setStatusBarContrastEnforced(false);
+        w.setNavigationBarContrastEnforced(false);
+        android.view.WindowInsetsController ctrl = w.getInsetsController();
+        if (ctrl != null) ctrl.setSystemBarsAppearance(0,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+    }
+
+    private ImageButton galleryIcon(int res, String label, Runnable action) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(res);
+        b.setScaleType(ImageView.ScaleType.CENTER);
+        b.setContentDescription(label);
+        b.setBackground(Glass.iconBackground(this, 23));
+        b.setOnClickListener(v -> action.run());
+        return b;
+    }
+
+    private FrameLayout screenHeader(String caption, View left, View right) {
+        FrameLayout row = new FrameLayout(this);
+        TextView title = Glass.label(this, caption, 20);
+        title.setGravity(Gravity.CENTER);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setSingleLine(true);
+        title.setAccessibilityHeading(true);
+        title.setPadding(Glass.dp(this, 17), 0, Glass.dp(this, 17), 0);
+        title.setBackground(Glass.softPill(this, 21));
+        row.addView(title, new FrameLayout.LayoutParams(-2, Glass.dp(this, 41), Gravity.CENTER));
+        if (left != null) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Glass.dp(this, 46), Glass.dp(this, 46),
+                    Gravity.CENTER_VERTICAL | Gravity.START);
+            lp.setMarginStart(Glass.dp(this, 13));
+            row.addView(left, lp);
+        }
+        if (right != null) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Glass.dp(this, 46), Glass.dp(this, 46),
+                    Gravity.CENTER_VERTICAL | Gravity.END);
+            lp.setMarginEnd(Glass.dp(this, 13));
+            row.addView(right, lp);
+        }
+        return row;
+    }
+
+    private void chooseDateFromTop() {
+        LocalDate current = adapter.dateAt(grid.getFirstVisiblePosition());
+        pickDate(current == null ? LocalDate.now() : current);
+    }
+
+    private void buildSettings() {
+        settings = new LinearLayout(this);
+        settings.setOrientation(LinearLayout.VERTICAL);
+        settings.setClickable(true);
+        settings.setVisibility(View.GONE);
+        LinearLayout.LayoutParams header = new LinearLayout.LayoutParams(-1, Glass.dp(this, 60));
+        settings.addView(screenHeader("设置", galleryIcon(R.drawable.ic_gallery_back, "返回图库", this::closeSettings),
+                null), header);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setClipToPadding(false);
+        settings.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        int side = Glass.dp(this, 17);
+        options.setPadding(side, Glass.dp(this, 8), side, side);
+        scroll.addView(options);
+
+        LinearLayout history = settingGroup(options, "浏览记录");
+        resetDetails = settingsText("绿点和淡绿色蒙版只记录你在这台设备上看过的照片与视频。", 14);
+        history.addView(resetDetails);
+        resetControl = Glass.control(this, "重置浏览记录");
+        resetControl.setTextColor(0xFFFFBAC7);
+        resetControl.setOnClickListener(v -> confirmResetVisits());
+        addSettingsRow(history, resetControl);
+
+        LinearLayout accessGroup = settingGroup(options, "相册访问");
+        accessGroup.addView(settingsText("照片和视频在本机读取，不会上传。只授予部分权限时，图库仅显示选中的项目。", 14));
+        TextView manage = Glass.control(this, "打开系统权限设置");
+        manage.setOnClickListener(v -> {
+            Intent app = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(app);
+        });
+        addSettingsRow(accessGroup, manage);
+
+        LinearLayout gestureGroup = settingGroup(options, "查看与清理");
+        gestureGroup.addView(settingsText("默认用圆角卡片查看。点照片进黑底全屏；长图可上下读。上滑标记后，在「待清理」里一次提交。", 14));
+        String version = "";
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException ignored) {}
+        TextView about = Glass.label(this, "划片图库  " + version, 12);
+        about.setPadding(0, Glass.dp(this, 4), 0, Glass.dp(this, 7));
+        options.addView(about, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(settings, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private LinearLayout settingGroup(LinearLayout area, String caption) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setBackground(Glass.panel(this, 22));
+        int pad = Glass.dp(this, 15);
+        section.setPadding(pad, pad, pad, pad);
+        TextView text = settingsText(caption, 17);
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setPadding(0, 0, 0, Glass.dp(this, 7));
+        section.addView(text);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = Glass.dp(this, 11);
+        area.addView(section, lp);
+        return section;
+    }
+
+    private TextView settingsText(String title, int size) {
+        TextView text = Glass.label(this, title, size);
+        text.setTextColor(0xFFF1F5F8);
+        text.setLineSpacing(Glass.dp(this, 2), 1f);
+        return text;
+    }
+
+    private void addSettingsRow(LinearLayout parent, TextView text) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = Glass.dp(this, 11);
+        text.setGravity(Gravity.CENTER);
+        parent.addView(text, lp);
+    }
+
+    private void openSettings() {
+        if (pendingTrash != null || preparingTrash || viewer.getVisibility() == View.VISIBLE) return;
+        gallery.setVisibility(View.INVISIBLE);
+        gallery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        settings.setVisibility(View.VISIBLE);
+        fullScreenChanged(false);
+    }
+
+    private void closeSettings() {
+        if (resettingVisits) return;
+        settings.setVisibility(View.GONE);
+        revealGrid(1f);
+        gallery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+
+    private void confirmResetVisits() {
+        if (resettingVisits) return;
+        Dialog dialog = new Dialog(this);
+        dialog.getWindow().requestFeature(Window.FEATURE_NO_TITLE);
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        LinearLayout area = new LinearLayout(this);
+        area.setOrientation(LinearLayout.VERTICAL);
+        area.setPadding(Glass.dp(this, 14), Glass.dp(this, 14), Glass.dp(this, 14), Glass.dp(this, 2));
+        LinearLayout section = settingGroup(area, "重置浏览记录？");
+        TextView details = settingsText("绿色浏览标记会清空，不会删除照片、视频或待清理标记。", 14);
+        details.setMaxWidth(Glass.dp(this, 250));
+        section.addView(details);
+        TextView confirm = Glass.control(this, "重置记录");
+        confirm.setTextColor(0xFFFFBAC7);
+        confirm.setOnClickListener(v -> {
+            dialog.dismiss();
+            resetVisits();
+        });
+        addSettingsRow(section, confirm);
+        TextView cancel = Glass.control(this, "取消");
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        addSettingsRow(section, cancel);
+        dialog.setContentView(area);
+        dialog.show();
+    }
+
+    private void resetVisits() {
+        if (resettingVisits) return;
+        resettingVisits = true;
+        generation++;            // Ignore any older query that still carries pre-reset counts.
+        ui.removeCallbacks(reload);
+        resetControl.setEnabled(false);
+        resetControl.setText("正在重置…");
+        worker.execute(() -> {
+            boolean ok;
+            try {
+                library.clearVisits();
+                ok = true;
+            } catch (RuntimeException e) {
+                ok = false;
+            }
+            boolean completed = ok;
+            ui.post(() -> {
+                if (destroyed) return;
+                resettingVisits = false;
+                resetControl.setText("重置浏览记录");
+                resetControl.setEnabled(true);
+                if (completed) {
+                    counts.clear();
+                    adapter.notifyDataSetChanged();
+                    resetDetails.setText("浏览记录已重置。下次打开照片或视频会重新计数。");
+                } else {
+                    Toast.makeText(this, "浏览记录未能重置，请重试", Toast.LENGTH_SHORT).show();
+                }
+                scheduleScan(0);
+            });
+        });
     }
 
     private boolean allowed(String permission) {
@@ -191,7 +418,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
     }
     private void refreshAccessControl() {
         access.setVisibility(hasFullAccess() ? View.GONE : View.VISIBLE);
-        access.setText(hasAnyAccess() ? "管理访问" : "授权");
+        access.setText(hasAnyAccess() ? "管理照片与视频访问" : "允许读取照片与视频");
         emptyLabel.setText(!hasAnyAccess() ? "授权后即可查看本机照片和视频"
                 : loaded ? "没有可访问的照片或视频" : "正在读取图库…");
     }
@@ -241,7 +468,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         ui.postDelayed(reload, delay);
     }
     private void scan() {
-        if (destroyed) return;
+        if (destroyed || resettingVisits) return;
         if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
             scheduleScan(350);
             return;
@@ -261,7 +488,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
                 return;
             }
             ui.post(() -> {
-                if (destroyed || version != generation) return;
+                if (destroyed || resettingVisits || version != generation) return;
                 if (pendingTrash != null || preparingTrash || waitingAnimation || viewer.inMotion()) {
                     scheduleScan(350);
                     return;
@@ -358,7 +585,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         dialog.show();
     }
     private void show(int selected, boolean mark) {
-        if (selected < 0 || selected >= items.size() || pendingTrash != null || preparingTrash) return;
+        if (selected < 0 || selected >= items.size() || pendingTrash != null || preparingTrash
+                || settings.getVisibility() == View.VISIBLE) return;
         index = selected;
         if (mark) visit();
         viewer.setBlocked(false);
@@ -400,6 +628,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         gallery.setVisibility(opacity > 0f ? View.VISIBLE : View.INVISIBLE);
     }
     @Override public void overview() {
+        fullScreenChanged(false);
         int row = adapter.itemPosition(index);
         viewer.setVisibility(View.GONE);
         revealGrid(1f);
@@ -411,6 +640,19 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
             grid.setSelection(row - top <= 3 ? top : row);
         }
     }
+    private int nextAfterMarkIndex() {
+        if (index < 0) return -1;
+        for (int i = index + 1; i < items.size(); i++) {
+            if (!batch.contains(items.get(i).key)) return i;
+        }
+        return -1;
+    }
+
+    @Override public MediaLibrary.Item nextAfterMark() {
+        int next = nextAfterMarkIndex();
+        return next < 0 ? null : items.get(next);
+    }
+
     @Override public void trash() {
         MediaLibrary.Item item = around(0);
         if (item == null || pendingTrash != null || preparingTrash || waitingAnimation) return;
@@ -424,9 +666,8 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         waitingAnimation = true;
         viewer.afterTrash(() -> {
             waitingAnimation = false;
-            int next = index + 1;
-            while (next < items.size() && batch.contains(items.get(next).key)) next++;
-            if (next < items.size()) {
+            int next = nextAfterMarkIndex();
+            if (next >= 0) {
                 index = next;
                 visit();
                 refreshBatch();
@@ -582,7 +823,9 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         Toast.makeText(this, "已移入系统回收站", Toast.LENGTH_SHORT).show();
     }
     @Override public void onBackPressed() {
-        if (viewer.getVisibility() == View.VISIBLE) {
+        if (settings.getVisibility() == View.VISIBLE) {
+            closeSettings();
+        } else if (viewer.getVisibility() == View.VISIBLE) {
             if (pendingTrash == null && !preparingTrash && !waitingAnimation) {
                 viewer.exitAnimated();
             }
@@ -594,6 +837,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         state.putStringArrayList("excluded_batch", new ArrayList<>(excludedTrash));
         MediaLibrary.Item item = around(0);
         if (item != null) state.putString("item", item.key);
+        state.putBoolean("settings_open", settings.getVisibility() == View.VISIBLE);
         state.putInt("row", grid.getFirstVisiblePosition());
         View child = grid.getChildAt(0);
         state.putInt("row_top", child == null ? 0 : child.getTop());

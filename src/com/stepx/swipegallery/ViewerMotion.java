@@ -1,0 +1,69 @@
+package com.stepx.swipegallery;
+
+/** View-independent adaptation of SwipeClean's DeckMotion and long-photo geometry. */
+final class ViewerMotion {
+    enum Direction { NONE, LEFT, RIGHT, UP, DOWN }
+    private final float slop;
+    private Direction direction = Direction.NONE;
+
+    ViewerMotion(float slop) { this.slop = slop; }
+    void reset() { direction = Direction.NONE; }
+
+    Direction update(float x, float y) {
+        float h = Math.abs(x), v = Math.abs(y);
+        if (Math.max(h, v) < slop) return direction = Direction.NONE;
+        boolean horizontal;
+        if (direction == Direction.LEFT || direction == Direction.RIGHT) horizontal = h * 1.24f >= v;
+        else if (direction == Direction.UP || direction == Direction.DOWN) horizontal = h >= v * 1.24f;
+        else if (h > v * 1.12f) horizontal = true;
+        else if (v > h * 1.12f) horizontal = false;
+        else return Direction.NONE;
+        return direction = horizontal ? (x < 0 ? Direction.LEFT : Direction.RIGHT)
+                : (y < 0 ? Direction.UP : Direction.DOWN);
+    }
+
+    Direction release(float x, float y) {
+        float h = Math.abs(x), v = Math.abs(y);
+        if (h >= slop && h > v * 1.12f) return x < 0 ? Direction.LEFT : Direction.RIGHT;
+        if (v >= slop && v > h * 1.12f) return y < 0 ? Direction.UP : Direction.DOWN;
+        return Direction.NONE;
+    }
+
+    static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
+    static float markEntry(float width) { return width * .82f; }
+
+    static float markPull(float x, float y, float w, float h, float slop) {
+        float min = Math.min(w, h);
+        if (min <= 0f || y >= 0f) return 0f;
+        float up = -y;
+        float push = up * .70f * (up / Math.max(1f, up + 2f * Math.abs(x)));
+        float t = clamp((push - slop) / (min * .42f), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    static float tilt(float x, float width) {
+        return width <= 0f ? 0f : clamp(x / width * 20f, -15f, 15f);
+    }
+
+    static float softSettle(float input) {
+        float t = clamp(input, 0, 1) - 1f;
+        return 1f + t * t * (1.62f * t + .62f);
+    }
+
+    static boolean isLongPhoto(int imageWidth, int imageHeight, int viewWidth, int viewHeight) {
+        return imageWidth > 0 && imageHeight > 0 && viewWidth > 0 && viewHeight > 0
+                && imageHeight >= imageWidth * 2.15f
+                && imageHeight * ((double) viewWidth / imageWidth) >= viewHeight * 1.18;
+    }
+
+    static float maxPan(int imageW, int imageH, int viewW, int viewH) {
+        if (imageW <= 0 || imageH <= 0 || viewW <= 0 || viewH <= 0) return 0f;
+        return (float) Math.max(0d, imageH * ((double) viewW / imageW) - viewH);
+    }
+
+    static int tileSample(int imageWidth, int viewportWidth) {
+        int sample = 1;
+        while (imageWidth / (sample * 2) >= Math.min(viewportWidth, 1440) && sample < 64) sample *= 2;
+        return sample;
+    }
+}
