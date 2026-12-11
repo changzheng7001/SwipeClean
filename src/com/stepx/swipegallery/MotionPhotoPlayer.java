@@ -21,10 +21,11 @@ final class MotionPhotoPlayer extends TextureView implements TextureView.Surface
     private final Uri uri;
     private final MotionPhotoMetadata.Clip clip;
     private final End callback;
-    private volatile boolean closed;
+    private volatile boolean closed, prepared;
+    private boolean frameVisible;
+    private final Runnable startTimeout;
     private MediaPlayer player; // Playback thread only.
     private Surface surface; // Playback thread only.
-    private final Runnable startupTimeout = () -> finish(true);
     private int videoW, videoH; // Main thread only.
 
     MotionPhotoPlayer(Context ctx, Uri uri, MotionPhotoMetadata.Clip clip, End callback) {
@@ -32,13 +33,17 @@ final class MotionPhotoPlayer extends TextureView implements TextureView.Surface
         this.uri = uri;
         this.clip = clip;
         this.callback = callback;
+        startTimeout = () -> {
+            if (!closed && !frameVisible) this.callback.ended(this, true);
+        };
         setOpaque(false);
-        // Still almost covers the view, but keep a drawable TextureView layer so it can create its Surface.
+        // TextureView creates its Surface lazily when drawn; zero alpha can suppress that draw.
         setAlpha(.01f);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         thread.start();
         io = new Handler(thread.getLooper());
         setSurfaceTextureListener(this);
+        ui.postDelayed(startTimeout, 8_000);
     }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
@@ -65,14 +70,14 @@ final class MotionPhotoPlayer extends TextureView implements TextureView.Surface
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
             nativePlayer.setDataSource(asset.getFileDescriptor(), base + clip.offset, clip.length);
             nativePlayer.setSurface(surface);
-            nativePlayer.setOnVideoSizeChangedListener((p, w, h) -> ui.post(() -> {
-                if (!closed) { videoW = w; videoH = h; requestLayout(); }
-            }));
+            nativePlayer.setOnVideoSizeChangedListener((p, w, h) -> {
+                if (p == player) ui.post(() -> {
+                    if (!closed) { videoW = w; videoH = h; requestLayout(); }
+                });
+            });
             nativePlayer.setOnInfoListener((p, what, extra) -> {
-                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                    io.removeCallbacks(startupTimeout);
-                    ui.post(this::showFirstFrame);
-                }
+                if (p == player && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+                    ui.post(this::showFrame);
                 return false;
             });
             nativePlayer.setOnPreparedListener(p -> {
@@ -80,12 +85,15 @@ final class MotionPhotoPlayer extends TextureView implements TextureView.Surface
                 try {
                     if (p.getVideoWidth() <= 0 || p.getVideoHeight() <= 0) { finish(true); return; }
                     p.start(); // The still already represents clip.presentationUs; play the clip from the start.
+                    prepared = true;
                 } catch (RuntimeException invalid) { finish(true); }
             });
-            nativePlayer.setOnCompletionListener(p -> finish(false));
-            nativePlayer.setOnErrorListener((p, what, extra) -> { finish(true); return true; });
+            nativePlayer.setOnCompletionListener(p -> { if (p == player) finish(false); });
+            nativePlayer.setOnErrorListener((p, what, extra) -> {
+                if (p == player) finish(true);
+                return true;
+            });
             nativePlayer.prepareAsync();
-            io.postDelayed(startupTimeout, 8000L);
         } catch (Exception | OutOfMemoryError unavailable) { finish(true); }
     }
 
@@ -95,7 +103,7 @@ final class MotionPhotoPlayer extends TextureView implements TextureView.Surface
     }
 
     private void dropPlayer() {
-        io.removeCallbacks(startupTimeout);
+        prepared = false;
         if (player != null) {
             MediaPlayer old = player;
             player = null;
@@ -118,13 +126,15 @@ final class MotionPhotoPlayer extends TextureView implements TextureView.Surface
         return true;
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) { showFirstFrame(); }
+    private void showFrame() {
+        if (closed || frameVisible) return;
+        frameVisible = true;
+        ui.removeCallbacks(startTimeout);
+        setAlpha(1f);
+    }
 
-    private void showFirstFrame() {
-        if (!closed && getAlpha() < 1f) {
-            io.removeCallbacks(startupTimeout);
-            setAlpha(1f);
-        }
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {
+        if (prepared) showFrame();
     }
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
