@@ -77,6 +77,8 @@ final class AnimatedPhotoLoader {
                         if (w <= 0 || h <= 0 || w > 32_768 || h > 32_768) throw SKIP;
                         float scale = ViewerMotion.decodeScale(w, h, MAX_EDGE, MAX_PIXELS);
                         decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
+                        // 同静态图：避免硬件位图让系统控件扫描取像素时崩溃
+                        decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                         decoder.setTargetSize(Math.max(1, (int) (w * scale)), Math.max(1, (int) (h * scale)));
                     });
             return drawable instanceof AnimatedImageDrawable ? (AnimatedImageDrawable) drawable : null;

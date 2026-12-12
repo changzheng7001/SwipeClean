@@ -180,13 +180,21 @@ final class ImageLoader {
     private Bitmap decode(Uri uri, boolean thumbnail, int size, CancellationSignal signal) throws Exception {
         if (thumbnail) {
             int limited = Math.min(size, (int) Math.sqrt(MAX_PAGE_PIXELS));
-            return resolver.loadThumbnail(uri, new Size(limited, limited), signal);
+            Bitmap thumb = resolver.loadThumbnail(uri, new Size(limited, limited), signal);
+            // 系统控件扫描会对位图取像素，硬件位图会崩，缩略图也转软件位图
+            if (thumb != null && thumb.getConfig() == Bitmap.Config.HARDWARE) {
+                Bitmap copy = thumb.copy(Bitmap.Config.ARGB_8888, false);
+                if (copy != null) return copy;
+            }
+            return thumb;
         }
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri), (decoder, info, src) -> {
             Size nativeSize = info.getSize();
             int w = nativeSize.getWidth(), h = nativeSize.getHeight();
             float scale = ViewerMotion.decodeScale(w, h, size, MAX_PAGE_PIXELS);
             decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
+            // 系统侧控件扫描会对位图取像素，硬件位图不支持 getPixel 会直接崩，这里统一解码到软件位图
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             decoder.setTargetSize(Math.max(1, (int) (w * scale)), Math.max(1, (int) (h * scale)));
         });
     }
