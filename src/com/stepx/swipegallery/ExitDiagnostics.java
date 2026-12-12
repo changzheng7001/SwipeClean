@@ -18,6 +18,7 @@ final class ExitDiagnostics {
     private static final String APP = "com.stepx.swipegallery.";
     private static volatile String step = "启动";
     private static volatile boolean installed;
+    private static volatile Context current;
     private static final AtomicBoolean saving = new AtomicBoolean();
 
     private static AtomicFile reportFile(Context context) {
@@ -29,36 +30,11 @@ final class ExitDiagnostics {
         Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         if (previous == null) return;
         Context app = context.getApplicationContext();
-        AtomicFile file = reportFile(app);
-        String version = version(app);
+        current = app;
+        reportFile(app);
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try {
-                if (!saving.compareAndSet(false, true)) return;
-                StringBuilder text = new StringBuilder("一掠图库 ").append(version)
-                        .append(" | Android ").append(Build.VERSION.RELEASE)
-                        .append("\n时间戳：").append(System.currentTimeMillis())
-                        .append("\n最后操作：").append(step);
-                Throwable cause = error;
-                int framesLeft = 10;
-                for (int depth = 0; cause != null && depth < 3; ++depth, cause = cause.getCause()) {
-                    text.append("\n").append(cause.getClass().getName());
-                    for (StackTraceElement frame : cause.getStackTrace()) {
-                        if (framesLeft == 0) break;
-                        if (!frame.getClassName().startsWith(APP)) continue;
-                        --framesLeft;
-                        text.append("\n  ").append(frame.getClassName().substring(APP.length()))
-                                .append('.').append(frame.getMethodName()).append(':').append(frame.getLineNumber());
-                    }
-                }
-                FileOutputStream out = null;
-                try {
-                    out = file.startWrite();
-                    byte[] bytes = text.toString().getBytes(StandardCharsets.UTF_8);
-                    out.write(bytes, 0, Math.min(bytes.length, LIMIT));
-                    file.finishWrite(out);
-                } catch (Exception failed) {
-                    if (out != null) file.failWrite(out);
-                }
+                write(app, error, step);
             } catch (Throwable ignored) {
                 // Never obstruct Android's normal crash handling, including under low memory.
             } finally {
@@ -69,6 +45,64 @@ final class ExitDiagnostics {
     }
 
     static void step(String label) { step = label; }
+
+    /** 手势入口等高频路径的兜底：记下异常但不让进程退出 */
+    static void recover(Throwable error) {
+        Context context = current;
+        if (context == null) return;
+        try {
+            write(context, error, step);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void write(Context context, Throwable error, String where) {
+        if (!saving.compareAndSet(false, true)) return;
+        try {
+            AtomicFile file = reportFile(context);
+            StringBuilder text = new StringBuilder("一掠图库 ").append(version(context))
+                    .append(" | Android ").append(Build.VERSION.RELEASE)
+                    .append("\n时间戳：").append(System.currentTimeMillis())
+                    .append("\n最后操作：").append(where);
+            Throwable cause = error;
+            int framesLeft = 10;
+            for (int depth = 0; cause != null && depth < 3; ++depth, cause = cause.getCause()) {
+                text.append("\n").append(cause.getClass().getName());
+                String message = cause.getMessage();
+                if (message != null) {
+                    text.append("：").append(message.length() > 160 ? message.substring(0, 160) : message);
+                }
+                for (StackTraceElement frame : cause.getStackTrace()) {
+                    if (framesLeft == 0) break;
+                    if (!frame.getClassName().startsWith(APP)) continue;
+                    --framesLeft;
+                    text.append("\n  ").append(frame.getClassName().substring(APP.length()))
+                            .append('.').append(frame.getMethodName()).append(':').append(frame.getLineNumber());
+                }
+                // 自家帧之后补几条系统帧，便于判断是绘制、Surface 还是视图层级问题
+                int systemLeft = 6;
+                for (StackTraceElement frame : cause.getStackTrace()) {
+                    if (systemLeft == 0) break;
+                    if (frame.getClassName().startsWith(APP)) continue;
+                    --systemLeft;
+                    text.append("\n  @").append(frame.getClassName()).append('.')
+                            .append(frame.getMethodName()).append(':').append(frame.getLineNumber());
+                }
+            }
+            FileOutputStream out = null;
+            try {
+                out = file.startWrite();
+                byte[] bytes = text.toString().getBytes(StandardCharsets.UTF_8);
+                out.write(bytes, 0, Math.min(bytes.length, LIMIT));
+                file.finishWrite(out);
+            } catch (Exception failed) {
+                if (out != null) file.failWrite(out);
+            }
+        } finally {
+            saving.set(false);
+        }
+    }
+
     private static String version(Context context) {
         try { return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName; }
         catch (Exception ignored) { return "?"; }

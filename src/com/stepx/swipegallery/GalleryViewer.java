@@ -560,7 +560,13 @@ final class GalleryViewer extends FrameLayout {
         if (!touch.isEnabled()) return true;
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            if (!takeMotionForGrab()) return true;
+            try {
+                if (!takeMotionForGrab()) return true;
+            } catch (RuntimeException failed) {
+                // 拖动起点重建失败时不要让整页崩掉，回到静止态继续用
+                ExitDiagnostics.recover(failed);
+                return true;
+            }
             ExitDiagnostics.step("拖动照片卡片");
             pointerId = ev.getPointerId(0);
             downX = ev.getRawX();
