@@ -57,8 +57,8 @@ final class GalleryViewer extends FrameLayout {
     private Card before, current, after, rising;
     private final LongScreenshot longPhoto;
     private final View touch, tint;
-    private final TextView back, date, videoAction;
-    private final LinearLayout tips;
+    private final TextView back, date, videoAction, videoFullscreen;
+    private final LinearLayout tips, videoTransport;
     private final TextView hint, batchAction;
     private final SeekBar seek;
     private final ScaleGestureDetector scale;
@@ -81,6 +81,7 @@ final class GalleryViewer extends FrameLayout {
     private boolean multi, busy, seeking, animateClose, fullScreen, marking, panning;
     private boolean moved, risingReady, pinchReveal, hintShown;
     private boolean hasBefore, hasAfter, pendingTransform;
+    private boolean hintDismissed, batchAvailable;
     private float lastGridReveal = Float.NaN;
     private final Runnable transformFrame = () -> {
         pendingTransform = false;
@@ -142,7 +143,7 @@ final class GalleryViewer extends FrameLayout {
         addView(touch, new LayoutParams(-1, -1));
         touch.setOnTouchListener((v, e) -> gesture(e));
         touch.setOnClickListener(v -> {
-            if (shown != null && shown.video && !fullScreen) toggleVideo();
+            if (shown != null && shown.video) toggleVideo();
             else setFullScreen(!fullScreen);
         });
         touch.setAccessibilityDelegate(new AccessibilityDelegate() {
@@ -186,6 +187,7 @@ final class GalleryViewer extends FrameLayout {
         tips.setOrientation(LinearLayout.VERTICAL);
         hint = Glass.label(ctx, "上划标记 · 点按全屏 · 捏合返回", 12);
         hideHint = () -> {
+            hintDismissed = true;
             if (getVisibility() == VISIBLE) hint.animate().alpha(0f).setDuration(190)
                     .withEndAction(() -> hint.setVisibility(GONE)).start();
             else hint.setVisibility(GONE);
@@ -193,17 +195,24 @@ final class GalleryViewer extends FrameLayout {
         hint.setBackground(Glass.panel(ctx, 15));
         hint.setPadding(Glass.dp(ctx, 11), Glass.dp(ctx, 7), Glass.dp(ctx, 11), Glass.dp(ctx, 7));
         tips.addView(hint, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout transport = new LinearLayout(ctx);
-        transport.setGravity(Gravity.CENTER_VERTICAL);
+        videoTransport = new LinearLayout(ctx);
+        videoTransport.setGravity(Gravity.CENTER_VERTICAL);
+        videoTransport.setVisibility(GONE);
         videoAction = Glass.control(ctx, "播放");
         videoAction.setOnClickListener(v -> toggleVideo());
-        transport.addView(videoAction);
+        videoTransport.addView(videoAction);
         seek = new SeekBar(ctx);
         seek.setContentDescription("视频播放进度");
         seek.setVisibility(GONE);
-        transport.addView(seek, new LinearLayout.LayoutParams(Glass.dp(ctx, 145), -2));
-        transport.setBackground(Glass.panel(ctx, 24));
-        tips.addView(transport, new LinearLayout.LayoutParams(-2, -2));
+        videoTransport.addView(seek, new LinearLayout.LayoutParams(Glass.dp(ctx, 116), -2));
+        videoFullscreen = Glass.control(ctx, "全屏");
+        videoFullscreen.setOnClickListener(v -> {
+            if (!busy && touch.isEnabled() && shown != null && shown.video)
+                setFullScreen(!fullScreen);
+        });
+        videoTransport.addView(videoFullscreen);
+        videoTransport.setBackground(Glass.panel(ctx, 24));
+        tips.addView(videoTransport, new LinearLayout.LayoutParams(-2, -2));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
             @Override public void onStopTrackingTouch(SeekBar bar) {
@@ -243,7 +252,13 @@ final class GalleryViewer extends FrameLayout {
         int bottom = immersive ? 0 : safe.bottom;
         setControlMargin(back, top, 0);
         setControlMargin(date, top, 0);
-        setControlMargin(tips, 0, bottom);
+        setControlMargin(tips, 0, fullScreen ? safe.bottom : bottom);
+        LayoutParams p = (LayoutParams) tips.getLayoutParams();
+        int sides = Glass.dp(getContext(), 12) + (fullScreen ? Math.max(safe.left, safe.right) : 0);
+        if (p.leftMargin != sides || p.rightMargin != sides) {
+            p.leftMargin = p.rightMargin = sides;
+            tips.setLayoutParams(p);
+        }
         layoutMotionAction(top, safe);
     }
 
@@ -353,6 +368,7 @@ final class GalleryViewer extends FrameLayout {
         shown = item;
         animatedLoader.show(item);
         motionPhotos.show(item);
+        syncViewerControls();
         if (item == null) return;
         MediaLibrary.Item previous = listener.around(-1), next = listener.around(1);
         hasBefore = previous != null;
@@ -367,9 +383,6 @@ final class GalleryViewer extends FrameLayout {
         loader.load(rising.image, candidate, raster, false);
         loader.load(before.image, previous, raster, false);
         date.setText(item.day.format(GalleryGrid.HEADER));
-        touch.setContentDescription(item.video ? "视频查看器" : animation != null ? "动图，点按切换全屏"
-                : fullScreen ? "全屏照片，点按返回卡片" : "照片，点按全屏");
-        tips.getChildAt(1).setVisibility(item.video ? VISIBLE : GONE);
         bindLongPhoto();
         paintTransform();
     }
@@ -502,19 +515,31 @@ final class GalleryViewer extends FrameLayout {
         fullScreen = full;
         back.setVisibility(full ? GONE : VISIBLE);
         date.setVisibility(full ? GONE : VISIBLE);
-        tips.setVisibility(full ? GONE : VISIBLE);
+        syncViewerControls();
         for (Card c : new Card[]{ before, after, rising, current }) c.style();
-        touch.setContentDescription(animation != null ? "动图，点按切换全屏"
-                : full ? "全屏照片，点按返回卡片" : "照片，点按全屏");
         bindLongPhoto();
         listener.fullScreenChanged(full);
         paintTransform();
     }
 
+    private void syncViewerControls() {
+        boolean videoItem = shown != null && shown.video;
+        tips.setVisibility(!fullScreen || videoItem ? VISIBLE : GONE);
+        videoTransport.setVisibility(videoItem ? VISIBLE : GONE);
+        hint.setText(videoItem ? "点视频播放 · 捏合返回" : "上划标记 · 点按全屏 · 捏合返回");
+        hint.setVisibility(fullScreen || hintDismissed ? GONE : VISIBLE);
+        batchAction.setVisibility(!fullScreen && batchAvailable ? VISIBLE : GONE);
+        videoFullscreen.setText(fullScreen ? "退出全屏" : "全屏");
+        videoFullscreen.setContentDescription(fullScreen ? "退出视频全屏" : "全屏查看视频");
+        touch.setContentDescription(videoItem ? "视频，点按播放或暂停" : animation != null ? "动图，点按切换全屏"
+                : fullScreen ? "全屏照片，点按返回卡片" : "照片，点按全屏");
+    }
+
     void updateBatch(int count, boolean currentMarked, boolean enabled) {
         String badge = currentMarked ? "已标记  ·  待清理 " + count : "待清理 " + count;
         if (!badge.contentEquals(batchAction.getText())) batchAction.setText(badge);
-        batchAction.setVisibility(count > 0 ? VISIBLE : GONE);
+        batchAvailable = count > 0;
+        batchAction.setVisibility(!fullScreen && batchAvailable ? VISIBLE : GONE);
         batchAction.setEnabled(enabled);
     }
 
