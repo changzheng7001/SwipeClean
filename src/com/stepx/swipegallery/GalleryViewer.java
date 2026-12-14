@@ -11,6 +11,10 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.Outline;
+import android.media.MediaPlayer;
+import android.media.PlaybackParams;
+import android.os.SystemClock;
+import android.widget.Toast;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -58,7 +62,18 @@ final class GalleryViewer extends FrameLayout {
     private final LongScreenshot longPhoto;
     private final View touch, tint;
     private final TextView back, date, videoAction, videoFullscreen;
-    private final LinearLayout tips, videoTransport;
+    private final LinearLayout tips, videoTransport, frameControls;
+    private final TextView speedHud, frameBack, frameForward;
+    private final ImageView videoFrame;
+    private final VideoFrameStepper frameStepper;
+    private MediaPlayer actualVideo;
+    private long frameTimeUs = -1;
+    private boolean framePending;
+    private int speedStep = VideoSpeed.NORMAL, speedAtHold = VideoSpeed.NORMAL;
+    private float speedOriginY;
+    private boolean speedDragging, speedSuspended, speedTouched, speedHintShown;
+    private final Runnable hideSpeed;
+    private final Runnable armSpeed;
     private final TextView hint, batchAction;
     private final SeekBar seek;
     private final ScaleGestureDetector scale;
@@ -91,11 +106,7 @@ final class GalleryViewer extends FrameLayout {
     private final Runnable syncPlayback = new Runnable() {
         @Override public void run() {
             if (video == null) return;
-            if (!seeking && video.getDuration() > 0) {
-                seek.setMax(video.getDuration());
-                seek.setProgress(video.getCurrentPosition());
-            }
-            videoAction.setText(video.isPlaying() ? "暂停" : "播放");
+            syncTransport();
             postDelayed(this, 250);
         }
     };
@@ -103,6 +114,11 @@ final class GalleryViewer extends FrameLayout {
     GalleryViewer(Context ctx, ImageLoader loader, Listener listener) {
         super(ctx);
         this.loader = loader;
+        frameStepper = new VideoFrameStepper(ctx.getContentResolver());
+        videoFrame = new ImageView(ctx);
+        videoFrame.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        videoFrame.setBackgroundColor(Color.BLACK);
+        videoFrame.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         animatedLoader = new AnimatedPhotoLoader(ctx.getContentResolver(), this::showAnimation);
         motionPhotos = new MotionPhotoSource(ctx.getContentResolver(), this::showMotionAction);
         animationImage = new ImageView(ctx);
@@ -195,6 +211,19 @@ final class GalleryViewer extends FrameLayout {
         hint.setBackground(Glass.panel(ctx, 15));
         hint.setPadding(Glass.dp(ctx, 11), Glass.dp(ctx, 7), Glass.dp(ctx, 11), Glass.dp(ctx, 7));
         tips.addView(hint, new LinearLayout.LayoutParams(-2, -2));
+        frameControls = new LinearLayout(ctx);
+        frameControls.setGravity(Gravity.CENTER);
+        frameControls.setBackground(Glass.panel(ctx, 24));
+        frameBack = Glass.control(ctx, "‹ 上一帧");
+        frameForward = Glass.control(ctx, "下一帧 ›");
+        frameBack.setOnClickListener(v -> stepVideo(-1));
+        frameForward.setOnClickListener(v -> stepVideo(1));
+        frameControls.addView(frameBack);
+        frameControls.addView(frameForward);
+        frameControls.setVisibility(GONE);
+        LinearLayout.LayoutParams frameRow = new LinearLayout.LayoutParams(-2, -2);
+        frameRow.bottomMargin = Glass.dp(ctx, 5);
+        tips.addView(frameControls, frameRow);
         videoTransport = new LinearLayout(ctx);
         videoTransport.setGravity(Gravity.CENTER_VERTICAL);
         videoTransport.setVisibility(GONE);
@@ -216,8 +245,10 @@ final class GalleryViewer extends FrameLayout {
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
             @Override public void onStopTrackingTouch(SeekBar bar) {
+                clearVideoFrame(false);
                 if (video != null) video.seekTo(bar.getProgress());
                 seeking = false;
+                syncTransport();
             }
             @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {}
         });
@@ -227,6 +258,21 @@ final class GalleryViewer extends FrameLayout {
         tips.addView(batchAction, new LinearLayout.LayoutParams(-2, -2));
         LayoutParams tip = corner(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         addView(tips, tip);
+        speedHud = Glass.control(ctx, VideoSpeed.label(VideoSpeed.NORMAL));
+        speedHud.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        speedHud.setVisibility(GONE);
+        addView(speedHud, corner(Gravity.CENTER));
+        hideSpeed = () -> speedHud.setVisibility(GONE);
+        armSpeed = () -> {
+            if (!fullScreen || shown == null || !shown.video || velocity == null
+                    || multi || moved || busy || !touch.isEnabled()) return;
+            speedDragging = true;
+            speedAtHold = speedStep;
+            speedOriginY = lastY;
+            speedHud.setText(VideoSpeed.label(speedStep));
+            speedHud.setVisibility(VISIBLE);
+            removeCallbacks(hideSpeed);
+        };
         scale = new ScaleGestureDetector(ctx, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) { return true; }
             @Override public boolean onScale(ScaleGestureDetector detector) {
@@ -362,6 +408,8 @@ final class GalleryViewer extends FrameLayout {
         MediaLibrary.Item item = listener.around(0);
         if (shown == null || item == null || !shown.key.equals(item.key)) {
             stopPlayback();
+            speedStep = VideoSpeed.NORMAL;
+            speedTouched = false;
             detachAnimation();
             clearMotionSelection();
         }
@@ -512,6 +560,10 @@ final class GalleryViewer extends FrameLayout {
 
     private void setFullScreen(boolean full) {
         if (fullScreen == full) return;
+        if (!full) {
+            endSpeedGesture();
+            clearVideoFrame(true);
+        }
         fullScreen = full;
         back.setVisibility(full ? GONE : VISIBLE);
         date.setVisibility(full ? GONE : VISIBLE);
@@ -519,6 +571,13 @@ final class GalleryViewer extends FrameLayout {
         for (Card c : new Card[]{ before, after, rising, current }) c.style();
         bindLongPhoto();
         listener.fullScreenChanged(full);
+        if (full && !speedHintShown && shown != null && shown.video) {
+            speedHintShown = true;
+            speedHud.setText("长按画面后，上拖加速、下拖减速");
+            speedHud.setVisibility(VISIBLE);
+            removeCallbacks(hideSpeed);
+            postDelayed(hideSpeed, 2200L);
+        }
         paintTransform();
     }
 
@@ -531,7 +590,8 @@ final class GalleryViewer extends FrameLayout {
         batchAction.setVisibility(!fullScreen && batchAvailable ? VISIBLE : GONE);
         videoFullscreen.setText(fullScreen ? "退出全屏" : "全屏");
         videoFullscreen.setContentDescription(fullScreen ? "退出视频全屏" : "全屏查看视频");
-        touch.setContentDescription(videoItem ? "视频，点按播放或暂停" : animation != null ? "动图，点按切换全屏"
+        syncTransport();
+        touch.setContentDescription(videoItem ? (fullScreen ? "全屏视频，点按播放或暂停，长按后上下调速" : "视频，点按播放或暂停") : animation != null ? "动图，点按切换全屏"
                 : fullScreen ? "全屏照片，点按返回卡片" : "照片，点按全屏");
     }
 
@@ -555,6 +615,7 @@ final class GalleryViewer extends FrameLayout {
     }
 
     private void cancelContact() {
+        endSpeedGesture();
         if (pendingTransform) removeCallbacks(transformFrame);
         pendingTransform = false;
         if (velocity != null) {
@@ -629,9 +690,39 @@ final class GalleryViewer extends FrameLayout {
             syncAnimationPlayback();
             velocity.addMovement(ev);
             scale.onTouchEvent(ev);
+            if (fullScreen && shown != null && shown.video) {
+                removeCallbacks(armSpeed);
+                long delay = Math.max(0L, grabbedAt + ViewConfiguration.getLongPressTimeout()
+                        - SystemClock.uptimeMillis());
+                postDelayed(armSpeed, delay);
+            }
             return true;
         }
         if (busy || velocity == null) return true;
+        if (speedDragging) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN) speedSuspended = true;
+            if (action == MotionEvent.ACTION_MOVE && !speedSuspended && ev.getPointerCount() == 1
+                    && ev.getPointerId(0) == pointerId) {
+                setVideoSpeed(VideoSpeed.drag(speedAtHold, speedOriginY - ev.getRawY(), Glass.dp(getContext(), 48)));
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                final boolean wasUp = action == MotionEvent.ACTION_UP;
+                // Give the scale detector the terminal event so the next touch starts cleanly.
+                scale.onTouchEvent(ev);
+                cancelContact();
+                if (wasUp) {
+                    speedHud.setText(VideoSpeed.label(speedStep));
+                    speedHud.setVisibility(VISIBLE);
+                    postDelayed(hideSpeed, 900L);
+                }
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_CANCEL || (action == MotionEvent.ACTION_MOVE
+                && Math.max(Math.abs(ev.getRawX() - downX), Math.abs(ev.getRawY() - downY)) > slop)) {
+            removeCallbacks(armSpeed);
+        }
         velocity.addMovement(ev);
         if (action == MotionEvent.ACTION_POINTER_DOWN && !multi) {
             multi = true;
@@ -957,14 +1048,112 @@ final class GalleryViewer extends FrameLayout {
         motion.start();
     }
 
+    private void endSpeedGesture() {
+        removeCallbacks(armSpeed);
+        removeCallbacks(hideSpeed);
+        speedDragging = speedSuspended = false;
+        speedHud.setVisibility(GONE);
+    }
+
+    private void setVideoSpeed(int next) {
+        if (next == speedStep) return;
+        speedStep = next;
+        speedTouched = true;
+        speedHud.setText(VideoSpeed.label(speedStep));
+        applyVideoSpeed();
+        syncTransport();
+    }
+
+    private void applyVideoSpeed() {
+        MediaPlayer player = actualVideo;
+        if (!speedTouched || player == null || video == null || !video.isPlaying()) return;
+        try {
+            PlaybackParams parameters = player.getPlaybackParams();
+            if (parameters.getSpeed() != VideoSpeed.factor(speedStep))
+                player.setPlaybackParams(parameters.setSpeed(VideoSpeed.factor(speedStep)));
+        } catch (RuntimeException unavailable) {
+            speedStep = VideoSpeed.NORMAL;
+            speedTouched = false;
+            speedHud.setText("此视频不支持调速");
+        }
+    }
+
+    private void syncTransport() {
+        if (video == null || actualVideo == null) {
+            frameControls.setVisibility(GONE);
+            videoAction.setText("播放");
+            return;
+        }
+        boolean playing = video.isPlaying();
+        String label = playing ? "暂停" : "播放";
+        if (!label.contentEquals(videoAction.getText())) videoAction.setText(label);
+        frameControls.setVisibility(fullScreen && !playing ? VISIBLE : GONE);
+        frameBack.setEnabled(!framePending);
+        frameForward.setEnabled(!framePending);
+        if (!seeking && video.getDuration() > 0) {
+            seek.setMax(video.getDuration());
+            seek.setProgress(frameTimeUs >= 0 ? (int) Math.min(seek.getMax(), frameTimeUs / 1000L)
+                    : video.getCurrentPosition());
+        }
+    }
+
+    private void stepVideo(int direction) {
+        if (busy || !touch.isEnabled() || framePending || !fullScreen || shown == null
+                || !shown.video || actualVideo == null || video.isPlaying()) return;
+        MediaLibrary.Item source = shown;
+        VideoView player = video;
+        boolean exactAnchor = frameTimeUs >= 0;
+        long anchor = exactAnchor ? frameTimeUs : player.getCurrentPosition() * 1000L + 499L;
+        framePending = true;
+        syncTransport();
+        ExitDiagnostics.step("视频逐帧");
+        frameStepper.step(source.uri, anchor, direction, exactAnchor, (bitmap, timestampUs) -> {
+            framePending = false;
+            if (video != player || shown == null || !source.key.equals(shown.key)
+                    || !fullScreen || player.isPlaying()) return;
+            if (bitmap == null || timestampUs < 0L) {
+                Toast.makeText(getContext(), "已到帧边界，或此视频暂不支持逐帧", Toast.LENGTH_SHORT).show();
+            } else {
+                frameTimeUs = timestampUs;
+                videoFrame.setImageBitmap(bitmap);
+                if (videoFrame.getParent() != current) {
+                    if (videoFrame.getParent() instanceof FrameLayout)
+                        ((FrameLayout) videoFrame.getParent()).removeView(videoFrame);
+                    current.addView(videoFrame, new LayoutParams(-1, -1));
+                }
+            }
+            syncTransport();
+        });
+    }
+
+    private void clearVideoFrame(boolean reposition) {
+        frameStepper.cancel();
+        framePending = false;
+        long timeUs = frameTimeUs;
+        frameTimeUs = -1L;
+        if (reposition && timeUs >= 0L && actualVideo != null) {
+            try { actualVideo.seekTo((timeUs + 500L) / 1000L, MediaPlayer.SEEK_CLOSEST); }
+            catch (RuntimeException ignored) {}
+        }
+        if (videoFrame.getParent() instanceof FrameLayout)
+            ((FrameLayout) videoFrame.getParent()).removeView(videoFrame);
+        videoFrame.setImageDrawable(null);
+    }
+
     private void toggleVideo() {
         if (busy || !touch.isEnabled() || shown == null || !shown.video) return;
         if (video != null) {
+            if (actualVideo == null) return;
             if (video.isPlaying()) video.pause();
             else {
-                if (video.getCurrentPosition() >= video.getDuration() - 50) video.seekTo(0);
+                boolean fromFrame = frameTimeUs >= 0;
+                clearVideoFrame(true);
+                if (!fromFrame && video.getDuration() > 0
+                        && video.getCurrentPosition() >= video.getDuration() - 50) video.seekTo(0);
                 video.start();
+                applyVideoSpeed();
             }
+            syncTransport();
             return;
         }
         VideoView player = new VideoView(getContext());
@@ -972,13 +1161,16 @@ final class GalleryViewer extends FrameLayout {
         current.addView(player, new LayoutParams(-1, -1, Gravity.CENTER));
         player.setOnPreparedListener(mp -> {
             if (video != player) return;
+            actualVideo = mp;
             seek.setVisibility(VISIBLE);
             seek.setMax(player.getDuration());
+            post(() -> { if (video == player) { applyVideoSpeed(); syncTransport(); } });
         });
+        player.setOnCompletionListener(mp -> { if (video == player) syncTransport(); });
         player.setOnErrorListener((mp, what, extra) -> {
             if (video != player) return true;
             stopPlayback();
-            android.widget.Toast.makeText(getContext(), "无法播放此视频", android.widget.Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), "无法播放此视频", Toast.LENGTH_SHORT).show();
             return true;
         });
         video.setVideoURI(shown.uri);
@@ -988,17 +1180,20 @@ final class GalleryViewer extends FrameLayout {
 
     void stopPlayback() {
         stopMotionPhoto();
+        clearVideoFrame(false);
         VideoView player = video;
         if (player == null) return;
         video = null;
+        actualVideo = null;
         removeCallbacks(syncPlayback);
         player.setOnPreparedListener(null);
+        player.setOnCompletionListener(null);
         player.setOnErrorListener(null);
         try { player.stopPlayback(); } catch (IllegalStateException ignored) { }
         if (player.getParent() instanceof FrameLayout) ((FrameLayout) player.getParent()).removeView(player);
-        videoAction.setText("播放");
         seek.setVisibility(GONE);
         seeking = false;
+        syncTransport();
     }
 
     void release() {
@@ -1007,6 +1202,7 @@ final class GalleryViewer extends FrameLayout {
         if (motion != null) motion.cancel();
         cancelContact();
         longPhoto.release();
+        frameStepper.close();
         animatedLoader.close();
         motionPhotos.close();
         detachAnimation();

@@ -32,3 +32,5 @@ java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerMotionT
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerStabilityTest
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.ViewerFingerTest
 java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.MotionPhotoMetadataTest
+java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.VideoSpeedTest
+java -classpath "$work/classes:$work/tests" com.stepx.swipegallery.VideoFrameTimelineTest
