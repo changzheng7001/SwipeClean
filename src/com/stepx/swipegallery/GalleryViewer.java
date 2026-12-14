@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -236,12 +237,29 @@ final class GalleryViewer extends FrameLayout {
         info.addAction(new AccessibilityNodeInfo.AccessibilityAction(id, name));
     }
 
-    void setControlInsets(int top, int bottom) {
-        // A card has the full canvas; only the floating glass controls avoid system bars.
+    void setControlInsets(Insets safe, boolean immersive) {
+        // Only floating controls respect these insets; the photo stage stays edge to edge.
+        int top = immersive ? 0 : safe.top;
+        int bottom = immersive ? 0 : safe.bottom;
         setControlMargin(back, top, 0);
         setControlMargin(date, top, 0);
-        setControlMargin(motionAction, top + (fullScreen ? 0 : Glass.dp(getContext(), 46)), 0);
         setControlMargin(tips, 0, bottom);
+        layoutMotionAction(top, safe);
+    }
+
+    private void layoutMotionAction(int cardTop, Insets safe) {
+        LayoutParams p = (LayoutParams) motionAction.getLayoutParams();
+        int pad = Glass.dp(getContext(), 12);
+        int gravity = Gravity.CENTER_HORIZONTAL | (fullScreen ? Gravity.BOTTOM : Gravity.TOP);
+        int top = pad + (fullScreen ? 0 : cardTop + Glass.dp(getContext(), 46));
+        int bottom = pad + (fullScreen ? safe.bottom : 0);
+        // Symmetric horizontal margins keep the control centered and clear side cutouts in landscape.
+        int side = pad + (fullScreen ? Math.max(safe.left, safe.right) : 0);
+        if (p.gravity == gravity && p.topMargin == top && p.bottomMargin == bottom
+                && p.leftMargin == side && p.rightMargin == side) return;
+        p.gravity = gravity;
+        p.setMargins(side, top, side, bottom);
+        motionAction.setLayoutParams(p);
     }
 
     private void setControlMargin(View control, int top, int bottom) {

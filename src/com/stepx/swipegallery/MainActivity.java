@@ -238,7 +238,7 @@ public final class MainActivity extends Activity implements GalleryViewer.Listen
         // the viewer's fixed chrome; a dragged/tilted card can cross the safe edge.
         applySafeMargins(viewer, immersive ? Insets.NONE
                 : Insets.of(safeInsets.left, 0, safeInsets.right, 0));
-        viewer.setControlInsets(immersive ? 0 : safeInsets.top, immersive ? 0 : safeInsets.bottom);
+        viewer.setControlInsets(safeInsets, immersive);
     }
 
     @Override public void fullScreenChanged(boolean fullScreen) {
