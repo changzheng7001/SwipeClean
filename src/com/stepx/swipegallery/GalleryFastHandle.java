@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -32,14 +31,13 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
         this.list = list;
         this.rows = rows;
         preview = new TextView(context);
-        preview.setTextSize(14);
-        preview.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        preview.setTextColor(Color.rgb(23, 24, 26));
+        preview.setTextSize(15);
+        preview.setTextColor(0xFFF4F8FA);
         preview.setGravity(Gravity.CENTER);
-        preview.setPadding(dp(10), 0, dp(10), 0);
-        preview.setBackground(panel(9));
+        preview.setMinHeight(dp(34));
+        preview.setBackgroundResource(R.drawable.fast_preview);
         preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LayoutParams label = new LayoutParams(-2, dp(34), Gravity.TOP | Gravity.RIGHT);
+        LayoutParams label = new LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
         label.rightMargin = dp(74);
         addView(preview, label);
         preview.setVisibility(INVISIBLE);
@@ -88,6 +86,8 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
         LayoutParams handle = new LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.RIGHT);
         handle.rightMargin = dp(6);
         addView(grip, handle);
+        preview.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) ->
+                alignPreview(grip.getTranslationY()));
         setVisibility(INVISIBLE);
         list.setOnScrollListener(this);
     }
@@ -95,12 +95,6 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
     boolean isDragging() { return pointer != MotionEvent.INVALID_POINTER_ID; }
 
     private int dp(int size) { return Glass.dp(getContext(), size); }
-    private GradientDrawable panel(int radius) {
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.rgb(253, 253, 253));
-        background.setCornerRadius(dp(radius));
-        return background;
-    }
     void safeTrack(int top, int bottom) {
         topInset = top;
         bottomInset = bottom;
@@ -112,7 +106,12 @@ final class GalleryFastHandle extends FrameLayout implements AbsListView.OnScrol
     private void place() {
         float y = topInset + (end() - topInset) * progress;
         grip.setTranslationY(y);
-        preview.setTranslationY(y + dp(7));
+        alignPreview(y);
+    }
+    private void alignPreview(float gripY) {
+        int height = preview.getHeight() > 0 ? preview.getHeight() : dp(34);
+        float y = gripY + (dp(48) - height) / 2f;
+        preview.setTranslationY(Math.max(0f, Math.min(y, getHeight() - height)));
     }
     void refresh() {
         if (pointer != MotionEvent.INVALID_POINTER_ID) {
